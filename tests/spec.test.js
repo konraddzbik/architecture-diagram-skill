@@ -64,6 +64,24 @@ describe("spec.js lint", ()=>{
     const c = codes(bad);
     for(const code of ["AD040", "AD041", "AD042"]) assert.ok(c.includes(code), code + " missing in " + c);
   });
+  test("refs must be repo-relative with sane line ranges", ()=>{
+    for(const ref of ["/abs/app.py:1-2", "./app.py", "../x.py", "a/../b.py", "app.py:0", "app.py:12-7"]){
+      const bad = sub(GROUNDED, 'src:"app/flows.py:20-25"', `src:"${ref}"`);
+      assert.ok(codes(bad, "error").includes("AD042"), ref);
+    }
+    assert.deepEqual(codes(sub(GROUNDED, 'src:"app/flows.py:20-25"', 'src:".github/workflows/ci.yml:3"')), []);
+  });
+  test("a broken SOURCE literal is an error, not 'not grounded'", ()=>{
+    const bad = sub(GROUNDED, 'commit: "3f2c1ab9d0e4",', 'commit: "3f2c1ab9d0e4", oops: ${x},');
+    const c = codes(bad);
+    assert.ok(codes(bad, "error").includes("AD005"), String(c));
+    assert.ok(!c.includes("AD050"));
+  });
+  test("refs cited without SOURCE.commit warn (AD044); a reasonless assumed is AD045 info", ()=>{
+    const c = codes(sub(GROUNDED, 'commit: "3f2c1ab9d0e4",', 'commit: "",'));
+    assert.ok(c.includes("AD044") && !c.includes("AD050"), String(c));
+    assert.ok(codes(sub(GROUNDED, 'data-assumed="not found in the repo"', "data-assumed"), "info").includes("AD045"));
+  });
   test("wire crossing within a flow is AD031", ()=>{
     /* swap embed (top) and vector (bottom) columns so orch→vector crosses user→embed… build an X */
     let x = sub(FIXTURE, 'data-id="user" style="left: 2%; top: 38%;"', 'data-id="user" style="left: 2%; top: 8%;"');
@@ -110,6 +128,12 @@ describe("spec.js extract / diff", ()=>{
     assert.equal(r.status, 1);
     assert.match(r.stdout, /`seed`: label `Seeder` → `Catalog seeder`/);
     assert.match(r.stdout, /\+ 4\. orch → embed: Price it/);
+    /* added parts carry their evidence status; --level nests the headings */
+    const added = sub(next, '{ from:"orch", to:"embed", color:"--c-orch", title:"Price it" }', '{ from:"orch", to:"embed", color:"--c-orch", title:"Price it", assumed:"from the ADR" }');
+    const r2 = run("diff", A, tmp("c.html", added), "--level=3");
+    assert.match(r2.stdout, /^### Architecture diff/);
+    assert.match(r2.stdout, /^#### Flows$/m);
+    assert.match(r2.stdout, /Price it _\(assumed: from the ADR\)_/);
   });
   test("diff accepts an extracted JSON spec on either side", ()=>{
     const A = tmp("a.html", GROUNDED);

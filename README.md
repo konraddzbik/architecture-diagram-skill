@@ -35,7 +35,7 @@ Each generated diagram includes:
 - **Player controls** — play/pause/step, keyboard shortcuts, visual progress bar, screen-reader announcements
 - **Dark/light theme toggle** — follows your OS preference, switch with one click or press `T` (saved in localStorage)
 - **Fullscreen mode** — press `F` to expand the canvas for presentations with the controls, flow tabs and step panel still at hand (below ~1140px wide the panel gives way to a one-line step summary); `Escape` to exit
-- **Grounded in your code** — when drawn from a repo, every component and step cites its `file:lines` at a pinned commit (clickable in the side panel); anything the agent only inferred is drawn dashed and labelled *assumed*, never passed off as fact
+- **Grounded in your code** — when drawn from a repo, every component and step cites its `file:lines` at a pinned commit (clickable in the side panel); anything the agent only inferred is marked *assumed* (dashed node with a label, dashed wire with a `?` on its step number, and the reason in the side panel), never passed off as fact
 - **Shareable views** — the URL tracks flow, mode and step (`#flow=checkout&mode=prod&step=3`), so you can link a reviewer straight to one step
 - **Lint, extract & diff without a browser** — `references/spec.js lint` checks a diagram (rule codes + fix hints, so the agent fixes its own output), `extract` prints it as deterministic JSON, `diff` shows what changed in the architecture between two versions as Markdown for a PR
 - **Self-linting** — the page warns in the console about unknown node ids, flows without tabs, and leftover placeholders; `references/screenshot.js` prints the same list and exits non-zero on JavaScript errors (`1`) or lint warnings (`2`)

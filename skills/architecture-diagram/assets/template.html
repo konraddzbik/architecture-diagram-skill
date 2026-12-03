@@ -506,6 +506,8 @@
     stroke-dasharray: 3 5;
     opacity: .5;
   }
+  /* an assumed (inferred) step stays dashed even when active */
+  .wire.active.assumed{ stroke-dasharray: 7 5; }
   /* muted = wires that don't belong to this flow at all */
   .wire.muted{ opacity: .08; }
 
@@ -1667,7 +1669,8 @@ function drawWires(){
     const color = safeColor(s.color);
 
     const path = document.createElementNS("http://www.w3.org/2000/svg","path");
-    path.setAttribute("class","wire");
+    const assumed = normAssumed(s.assumed) !== undefined;   /* inferred call: dashed when active, "?" on its number */
+    path.setAttribute("class", assumed ? "wire assumed" : "wire");
     path.setAttribute("data-step", i);
     path.setAttribute("d", g.d);
     path.style.setProperty("--wire-color", `var(${color})`);
@@ -1675,13 +1678,13 @@ function drawWires(){
     svgWires.appendChild(path);
 
     const lab = document.createElementNS("http://www.w3.org/2000/svg","text");
-    lab.setAttribute("class","wire-label");
+    lab.setAttribute("class", assumed ? "wire-label assumed" : "wire-label");
     lab.setAttribute("data-step", i);
     lab.setAttribute("x", g.cx);
     lab.setAttribute("y", g.cy + 4);
     lab.setAttribute("text-anchor","middle");
     lab.style.setProperty("--wire-color", `var(${color})`);
-    lab.textContent = (i+1);
+    lab.textContent = (i+1) + (assumed ? "?" : "");
 
     const pkt = document.createElementNS("http://www.w3.org/2000/svg","circle");
     pkt.setAttribute("class","packet");
@@ -1969,7 +1972,15 @@ function plainId(id){
 function prettyId(id){ return esc(plainId(id)); }
 
 /* ─── evidence (SOURCE + data-src / src) ────────────────────────────── */
-const SRC_RE = /^[^\s:;#?]+(?::\d+(?:-\d+)?)?$/;
+const REF_RE = /^([^\s:;#?]+)(?::(\d+)(?:-(\d+))?)?$/;
+function refOk(r){
+  const m = REF_RE.exec(r);
+  if(!m || /^(\/|\.\.?\/)/.test(m[1]) || /(^|\/)\.\.(\/|$)/.test(m[1])) return false;   /* absolute, ./ or ../ */
+  if(m[2] === undefined) return true;
+  const a = +m[2], b = m[3] === undefined ? a : +m[3];
+  return a >= 1 && b >= a;
+}
+const REF_MSG = 'is not a repo-relative "path", "path:line" or "path:start-end" (lines from 1, start ≤ end)';
 const grounded = !!(typeof SOURCE === "object" && SOURCE && SOURCE.commit);
 /* "a.py:1-9; b.py" | ["a.py:1-9", "b.py"] → ["a.py:1-9", "b.py"] (undefined when empty) */
 function normRefs(v){
@@ -1984,10 +1995,10 @@ function normAssumed(v){
 function nodeAssumed(n){ return n && n.hasAttribute("data-assumed") ? normAssumed(n.getAttribute("data-assumed")) : undefined; }
 /* A clickable https link for a well-formed ref, or null (shown as plain text). */
 function evidenceHref(ref){
-  if(!grounded || !SRC_RE.test(ref)) return null;
+  if(!grounded || !refOk(ref)) return null;
   const repo = String(SOURCE.repo || "").replace(/\/+$/, "");
   if(!/^https:\/\/[^\s"'<>]+$/.test(repo)) return null;
-  const m = /^([^:]+)(?::(\d+)(?:-(\d+))?)?$/.exec(ref);
+  const m = REF_RE.exec(ref);
   const path = m[1].split("/").map(encodeURIComponent).join("/");
   let pattern = typeof SOURCE.link === "string" && SOURCE.link ? SOURCE.link : "{repo}/blob/{commit}/{path}#L{start}-L{end}";
   if(!m[2]) pattern = pattern.split("#")[0];                       /* no lines: link the file */
@@ -2009,11 +2020,12 @@ function renderEvidence(step){
   const rows = [];
   const stepRefs = normRefs(step.src), stepAssumed = normAssumed(step.assumed);
   if(stepRefs) rows.push(`<div><span class="src-k">Step</span>${refsHtml(stepRefs)}</div>`);
-  if(stepAssumed !== undefined) rows.push(`<div><span class="src-assumed">Assumed${stepAssumed === true ? "" : " — " + esc(stepAssumed)}</span></div>`);
+  if(stepAssumed !== undefined) rows.push(`<div><span class="src-k">Step</span><span class="src-assumed">Assumed${stepAssumed === true ? "" : " — " + esc(stepAssumed)}</span></div>`);
   const to = nodeById(step.to);
   const nodeRefs = to ? normRefs(to.getAttribute("data-src")) : undefined, na = nodeAssumed(to);
-  if(nodeRefs) rows.push(`<div><span class="src-k">${prettyId(step.to)}</span>${refsHtml(nodeRefs)}</div>`);
-  else if(na !== undefined) rows.push(`<div><span class="src-k">${prettyId(step.to)}</span><span class="src-assumed">Assumed${na === true ? "" : " — " + esc(na)}</span></div>`);
+  const target = `Target · ${prettyId(step.to)}`;
+  if(nodeRefs) rows.push(`<div><span class="src-k">${target}</span>${refsHtml(nodeRefs)}</div>`);
+  else if(na !== undefined) rows.push(`<div><span class="src-k">${target}</span><span class="src-assumed">Component assumed${na === true ? "" : " — " + esc(na)}</span></div>`);
   if(rows.length && grounded) rows.unshift(`<div><span class="src-k">Evidence @ <span class="sha">${esc(String(SOURCE.commit).slice(0, 12))}</span></span></div>`);
   else if(rows.length) rows.unshift(`<div><span class="src-k">Evidence</span></div>`);
   panelSrc.innerHTML = rows.join("");
@@ -2665,7 +2677,7 @@ function validateDiagram(){
   try{ if(PLACEHOLDER_RE.test(JSON.stringify(flows))) w.push("unfilled double-brace placeholder inside the flows data"); }catch(e){}
   /* evidence: well-formed refs always; in a grounded diagram every node and step cites one or is marked assumed */
   nodes.forEach(n=>{
-    (normRefs(n.getAttribute("data-src")) || []).forEach(r=>{ if(!SRC_RE.test(r)) w.push(`node "${n.dataset.id}" data-src "${r}" is not "path", "path:line" or "path:start-end"`); });
+    (normRefs(n.getAttribute("data-src")) || []).forEach(r=>{ if(!refOk(r)) w.push(`node "${n.dataset.id}" data-src "${r}" ${REF_MSG}`); });
     if(grounded && !normRefs(n.getAttribute("data-src")) && nodeAssumed(n) === undefined) w.push(`node "${n.dataset.id}" has no evidence (data-src or data-assumed)`);
   });
   Object.keys(flows).forEach(k=>{
@@ -2673,10 +2685,12 @@ function validateDiagram(){
     if(!f || !Array.isArray(f.steps)) return;
     f.steps.forEach((s,i)=>{
       const refs = normRefs(s && s.src);
-      (refs || []).forEach(r=>{ if(!SRC_RE.test(r)) w.push(`flow "${k}" step ${i+1}: src "${r}" is not "path", "path:line" or "path:start-end"`); });
+      (refs || []).forEach(r=>{ if(!refOk(r)) w.push(`flow "${k}" step ${i+1}: src "${r}" ${REF_MSG}`); });
       if(grounded && s && !refs && normAssumed(s.assumed) === undefined) w.push(`flow "${k}" step ${i+1}: no evidence (src or assumed)`);
     });
   });
+  if(!grounded && (nodes.some(n=>normRefs(n.getAttribute("data-src"))) || Object.keys(flows).some(k=>flows[k] && Array.isArray(flows[k].steps) && flows[k].steps.some(s=>s && normRefs(s.src)))))
+    w.push("nodes or steps cite evidence but SOURCE.commit is empty — set SOURCE.commit (and repo) so the refs are pinned and linked");
   if(grounded && SOURCE.repo && !/^https:\/\/[^\s"'<>]+$/.test(String(SOURCE.repo))) w.push(`SOURCE.repo "${SOURCE.repo}" is not an https URL — evidence is shown as plain text`);
   return w;
 }

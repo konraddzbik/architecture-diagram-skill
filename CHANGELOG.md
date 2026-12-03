@@ -22,7 +22,11 @@ Diagrams made with 1.5.0 keep working.
     GitLab works through `link`. Only https repos become links, and refs are
     URL-encoded.
   - `data-assumed="why"` / `assumed:"why"` marks inferred parts. Assumed nodes
-    are drawn **dashed with an "assumed" label**, and the panel shows the reason.
+    are drawn **dashed with an "assumed" label**. An assumed step's wire stays
+    dashed when active and its number gets a `?`. The panel shows the reason.
+  - Refs must be repo-relative (`path`, `path:line`, `path:start-end`, lines
+    from 1). Absolute and `../` paths are rejected, since they would make
+    broken links.
   - When `SOURCE.commit` is set, the self-check warns about every node and
     step that has neither evidence nor `assumed`.
 - **Shareable views (#17).** The URL hash tracks flow, mode and step
@@ -33,18 +37,21 @@ Diagrams made with 1.5.0 keep working.
   - A page opened without a hash keeps a clean URL until the viewer moves.
 - **`references/spec.js` (#26, #27).** A zero-dependency Node tool:
   - `lint` checks a generated diagram without a browser. Every finding has a
-    stable rule code (`AD001`–`AD050`), a location and a fix hint, and
-    `--json` gives machine-readable output. Exit code `0` = clean,
+    stable rule code (`AD001`–`AD050`), a fix hint, and the node or flow/step
+    it applies to. `--json` gives machine-readable output. Exit code `0` = clean,
     `2` = warnings, `1` = errors.
   - Beyond the in-page check, it catches `${…}` in backtick payloads (with
     the line number), a script cut short by `</script>`, nodes overlapping in
     a row or placed past the grid, wire crossings within a flow, more than 12
     visible nodes, unsupported `parallel` steps, and malformed or missing
-    evidence.
+    evidence. It also warns about refs cited while `SOURCE.commit` is empty,
+    which leaves them unpinned.
   - `extract` prints the diagram as normalized, deterministic JSON.
   - `diff` compares two versions (HTML or JSON) and prints the architectural
     changes as Markdown for a PR: components, modes, source commit, and steps
-    per flow. `--exit-code` exits `1` when anything changed.
+    per flow. Added parts show their evidence or *(assumed: why)*.
+    `--exit-code` exits `1` when anything changed. `--level=N` sets the
+    heading depth.
 - `window.archSpec()` in the page returns the same JSON as `spec.js extract`.
 
 ### Skill & docs
@@ -56,8 +63,8 @@ Diagrams made with 1.5.0 keep working.
   keep ids, flow keys and positions, then put the `spec.js diff` output in
   `architecture.md` → "Changes".
 - Step 4 now runs `spec.js lint` first. `validation.md` documents every rule
-  code, diffing, and a two-line CI step that lints the diagram and posts the
-  diff to the job summary. The inline static-check script it replaces
+  code, diffing, and a CI step that lints the diagram and posts the diff
+  against the base branch to the job summary. The inline static-check script it replaces
   accepted `{parallel: […]}` steps the template cannot play; the new lint
   rejects them, and the docs no longer promise them.
 - README: "Keeping a diagram up to date" (commit next to the code, a
@@ -65,7 +72,7 @@ Diagrams made with 1.5.0 keep working.
   known limits.
 
 ### Tests
-- `tests/spec.test.js` (12 tests, Node only) covers the rule codes, exit
+- `tests/spec.test.js` (15 tests, Node only) covers the rule codes, exit
   codes, deterministic `extract`, and `diff`.
 - `tests/ui.test.js` has 7 new headless tests:
   - hash restore, rewrite and fallback; a clean URL on resize;

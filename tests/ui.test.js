@@ -504,6 +504,12 @@ describe("architecture-diagram template (headless)", { skip: SKIP }, ()=>{
     assert.deepEqual(r.hrefs[1][0], `${REPO}/blob/${COMMIT}/services/vector/main.py#L1-L40`);
     await page.evaluate(()=>go(+1));
     assert.match(await page.evaluate(()=>document.getElementById("panelSrc").textContent), /Assumed — inferred from the README/);
+    /* the assumed step's wire stays dashed when active and its number carries a "?" */
+    const wire = await page.evaluate(()=>{
+      const w = document.querySelector('#wires .wire.active'), l = document.querySelector('#wires .wire-label.active');
+      return [w.classList.contains("assumed"), getComputedStyle(w).strokeDasharray !== "none" && getComputedStyle(w).strokeDasharray !== "0px", l.textContent];
+    });
+    assert.deepEqual(wire, [true, true, "3?"]);
     const seed = await page.evaluate(()=>{
       const n = document.querySelector('.node[data-id="seed"]');
       return [getComputedStyle(n).borderTopStyle, getComputedStyle(n, "::after").content];

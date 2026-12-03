@@ -3,7 +3,7 @@
 
    node spec.js lint    architecture.html [--json]       check a generated diagram
    node spec.js extract architecture.html [--full]       print its normalized spec (JSON)
-   node spec.js diff    old.html|old.json new.html|new.json [--exit-code]
+   node spec.js diff    old.html|old.json new.html|new.json [--exit-code] [--level=N]
                                                          Markdown "what changed in the architecture"
 
    lint exit codes: 0 = clean (info only), 2 = warnings, 1 = errors (or unreadable input).
@@ -37,8 +37,16 @@ function attrs(str){
 const hasClass = (a, c) => (a.class || "").split(/\s+/).includes(c);
 const lineAt = (text, idx) => text.slice(0, idx).split("\n").length;
 
-/* Evidence refs: "path", "path:12" or "path:12-40"; several separated by ";" (attribute) or an array (step). */
-const SRC_RE = /^[^\s:;#?]+(?::\d+(?:-\d+)?)?$/;
+/* Evidence refs: repo-relative "path", "path:12" or "path:12-40"; several separated by ";" (attribute) or an array (step). */
+const REF_RE = /^([^\s:;#?]+)(?::(\d+)(?:-(\d+))?)?$/;
+function refOk(r){
+  const m = REF_RE.exec(r);
+  if(!m || /^(\/|\.\.?\/)/.test(m[1]) || /(^|\/)\.\.(\/|$)/.test(m[1])) return false;   /* absolute, ./ or ../ */
+  if(m[2] === undefined) return true;
+  const a = +m[2], b = m[3] === undefined ? a : +m[3];
+  return a >= 1 && b >= a;
+}
+const REF_MSG = 'is not a repo-relative "path", "path:line" or "path:start-end" (lines from 1, start ≤ end)';
 function normRefs(v){
   const a = Array.isArray(v) ? v : (v == null || v === "" ? [] : String(v).split(";"));
   const r = a.map(x=>String(x).trim()).filter(Boolean);
@@ -132,7 +140,7 @@ function parseHtml(html){
   const out = {
     title: titleM ? collapse(decode(titleM[1])) : "",
     generator: genM ? attrs(genM[0].slice(5, -1)).content : undefined,
-    modes: [], tabs: [], nodes: [], flows: null, state: null, source: null,
+    modes: [], tabs: [], nodes: [], flows: null, state: null, source: null, broken: [],
     cssVars: new Set(Array.from(styleText.matchAll(/(--[A-Za-z0-9_-]+)\s*:/g)).map(x=>x[1])),
     roleRules: new Set(Array.from(styleText.matchAll(/\.node\[data-role="([^"]+)"\]/g)).map(x=>x[1])),
     markupText: textOf(markup.replace(/^[\s\S]*?<body\b[^>]*>/i, "")),
@@ -189,7 +197,8 @@ function parseHtml(html){
   for(const [name, key] of [["state", "state"], ["SOURCE", "source"]]){
     const l = extractLiteral(main.text, name);
     if(!l) continue;
-    try{ out[key] = evalLiteral(l.text); }catch(e){ add("warning", "AD005", "`" + name + "` does not evaluate: " + e.message, "fix the JavaScript syntax"); }
+    try{ out[key] = evalLiteral(l.text); }
+    catch(e){ out.broken.push(name); add("error", "AD005", "`" + name + "` does not evaluate: " + e.message, "fix the JavaScript syntax — the whole page script fails to run"); }
   }
   return out;
 }
@@ -286,7 +295,7 @@ function lint(html){
     }));
     if(n.x === undefined || n.y === undefined) add("warning", "AD032", `${who} has no left/top % position`, "set style=\"left: NN%; top: NN%;\" on the grid in flow-design-patterns.md");
     else if(n.x > 78 || n.y > 70) add("warning", "AD032", `${who} at left ${n.x}% / top ${n.y}% is past the grid (left ≤ 78%, top ≤ 70%) and clips at 1280px`, "move it onto the four-column grid");
-    n.src && n.src.forEach(r => { if(!SRC_RE.test(r)) add("error", "AD042", `${who} data-src "${r}" is not "path", "path:line" or "path:start-end"`, "fix the ref; separate several refs with ;"); });
+    n.src && n.src.forEach(r => { if(!refOk(r)) add("error", "AD042", `${who} data-src "${r}" ${REF_MSG}`, "use the path from the repo root (not an absolute path); separate several refs with ;"); });
   });
   /* same-row spacing (overlap at 1280px) */
   for(let i = 0; i < spec.nodes.length; i++) for(let j = i + 1; j < spec.nodes.length; j++){
@@ -326,7 +335,7 @@ function lint(html){
           if(mm && !capModes.includes(mm[2])) add("warning", "AD016", `${at}: "${key}" does not match any mode`, `expected ${capModes.map(c => mm[1] + c).join(" / ")}`);
         });
         const refs = normRefs(s.src);
-        refs && refs.forEach(r => { if(!SRC_RE.test(r)) add("error", "AD042", `${at}: src "${r}" is not "path", "path:line" or "path:start-end"`, "fix the ref; for several refs use an array"); });
+        refs && refs.forEach(r => { if(!refOk(r)) add("error", "AD042", `${at}: src "${r}" ${REF_MSG}`, "use the path from the repo root (not an absolute path); for several refs use an array"); });
         if(grounded && !refs && !normAssumed(s.assumed)) add("warning", "AD041", `${at} (${s.from} → ${s.to}) has no evidence`, "add src:\"path:line\" for the call site, or assumed:\"why\" if it is inferred");
         const a = byId.get(s.from), b = byId.get(s.to);
         if(a && b){
@@ -362,7 +371,13 @@ function lint(html){
     if(grounded){
       spec.nodes.forEach(n => { if(!n.src && n.assumed === undefined) add("warning", "AD040", `node "${n.id}" has no evidence`, "add data-src=\"path:line\" where it is defined/configured, or data-assumed=\"why\""); });
       if(p.source.repo && !/^https:\/\/[^\s"'<>]+$/.test(p.source.repo)) add("warning", "AD043", `SOURCE.repo "${p.source.repo}" is not an https URL — evidence is shown as plain text`, "use the repository's https URL, or leave repo empty on purpose");
-    } else add("info", "AD050", "diagram is not grounded (SOURCE.commit is empty): no evidence is required or shown as verified", "when you read a real repo, set SOURCE.commit and cite data-src / src");
+    } else if(!p.broken.includes("SOURCE")){
+      const cites = spec.nodes.some(n => n.src) || spec.flows.some(f => f.steps.some(s => s.src));
+      if(cites) add("warning", "AD044", "nodes or steps cite evidence but SOURCE.commit is empty — the refs are not pinned, not linked and not checked", "set SOURCE.commit (git rev-parse --short HEAD) and SOURCE.repo");
+      else add("info", "AD050", "diagram is not grounded (SOURCE.commit is empty): no evidence is required or shown as verified", "when you read a real repo, set SOURCE.commit and cite data-src / src");
+    }
+    spec.nodes.forEach(n => { if(n.assumed === true) add("info", "AD045", `node "${n.id}" is assumed without a reason`, "write data-assumed=\"why\" — the reason goes into architecture.md → Assumptions"); });
+    spec.flows.forEach(f => f.steps.forEach((s, i) => { if(s.assumed === true) add("info", "AD045", `flow "${f.key}" step ${i + 1} is assumed without a reason`, "write assumed:\"why\""); }));
   }
   if(p.state){
     if(modes.length && p.state.mode !== undefined && !modes.includes(p.state.mode)) add("warning", "AD019", `state.mode "${p.state.mode}" is not a mode button`, `use one of ${modes.join(", ")}`);
@@ -388,9 +403,12 @@ function lcs(a, b, eq){
   return out;
 }
 const q = v => v === undefined ? "—" : "`" + (Array.isArray(v) ? v.join("; ") : String(v)).replace(/`/g, "'") + "`";
-const stepLine = (s, n) => `${n}. ${s.from} → ${s.to}: ${s.title || "(untitled)"}${s.route ? " — `" + s.route + "`" : ""}`;
+/* Evidence status, so a reviewer sees whether an added part is verified. */
+const proof = x => x.assumed !== undefined ? ` _(assumed${x.assumed === true ? "" : ": " + x.assumed})_` : x.src ? ` · src ${q(x.src)}` : "";
+const stepLine = (s, n) => `${n}. ${s.from} → ${s.to}: ${s.title || "(untitled)"}${s.route ? " — `" + s.route + "`" : ""}${proof(s)}`;
 
-function diffSpecs(A, B){
+function diffSpecs(A, B, level){
+  const h = "#".repeat(Math.min(6, (level || 2) + 1)) + " ";
   const lines = [];
   const nodesA = new Map(A.nodes.map(n => [n.id, n])), nodesB = new Map(B.nodes.map(n => [n.id, n]));
   const added = B.nodes.filter(n => !nodesA.has(n.id)), removed = A.nodes.filter(n => !nodesB.has(n.id));
@@ -405,15 +423,15 @@ function diffSpecs(A, B){
     if(d.length) changed.push(`- \`${n.id}\`: ${d.join("; ")}`);
   });
   if(added.length || removed.length || changed.length){
-    lines.push("### Components");
-    added.forEach(n => lines.push(`- **added** \`${n.id}\` — ${n.label || ""}${n.tech ? " (" + n.tech + ")" : ""}, role \`${n.role}\``));
+    lines.push(h + "Components");
+    added.forEach(n => lines.push(`- **added** \`${n.id}\` — ${n.label || ""}${n.tech ? " (" + n.tech + ")" : ""}, role \`${n.role}\`${proof(n)}`));
     removed.forEach(n => lines.push(`- **removed** \`${n.id}\` — ${n.label || ""}`));
     changed.forEach(l => lines.push(l));
     lines.push("");
   }
   const modeKeys = x => x.modes.map(m => m.key).join(", ");
-  if(modeKeys(A) !== modeKeys(B)) lines.push("### Modes", `- ${q(modeKeys(A) || undefined)} → ${q(modeKeys(B) || undefined)}`, "");
-  if(JSON.stringify(A.source) !== JSON.stringify(B.source)) lines.push("### Source", `- ${q(A.source && A.source.commit)} → ${q(B.source && B.source.commit)}`, "");
+  if(modeKeys(A) !== modeKeys(B)) lines.push(h + "Modes", `- ${q(modeKeys(A) || undefined)} → ${q(modeKeys(B) || undefined)}`, "");
+  if(JSON.stringify(A.source) !== JSON.stringify(B.source)) lines.push(h + "Source", `- ${q(A.source && A.source.commit)} → ${q(B.source && B.source.commit)}`, "");
 
   const flowsA = new Map(A.flows.map(f => [f.key, f])), flowsB = new Map(B.flows.map(f => [f.key, f]));
   const fl = [];
@@ -437,7 +455,7 @@ function diffSpecs(A, B){
     });
     if(d.length) fl.push(`- flow \`${f.key}\` — ${f.name || ""}`, ...d);
   });
-  if(fl.length) lines.push("### Flows", ...fl, "");
+  if(fl.length) lines.push(h + "Flows", ...fl, "");
   return lines;
 }
 
@@ -455,7 +473,7 @@ function loadSpec(file, full){
 function main(argv){
   const args = argv.filter(a => !a.startsWith("--")), flags = new Set(argv.filter(a => a.startsWith("--")));
   const [cmd, ...files] = args;
-  const usage = "usage: node spec.js lint <file.html> [--json] | extract <file.html> [--full] | diff <old> <new> [--exit-code] [--full]";
+  const usage = "usage: node spec.js lint <file.html> [--json] | extract <file.html> [--full] | diff <old> <new> [--exit-code] [--full] [--level=N]";
   try{
     if(cmd === "lint" && files.length === 1){
       const findings = lint(fs.readFileSync(files[0], "utf8"));
@@ -474,8 +492,10 @@ function main(argv){
     if(cmd === "diff" && files.length === 2){
       const full = flags.has("--full");
       const A = loadSpec(files[0], full), B = loadSpec(files[1], full);
-      const body = diffSpecs(A, B);
-      const head = `## Architecture diff — ${B.title || files[1]}`;
+      const lv = argv.find(a => a.startsWith("--level="));
+      const level = lv ? Math.max(1, Math.min(5, parseInt(lv.slice(8), 10) || 2)) : 2;
+      const body = diffSpecs(A, B, level);
+      const head = `${"#".repeat(level)} Architecture diff — ${B.title || files[1]}`;
       console.log(body.length ? [head, "", ...body].join("\n").trimEnd() : head + "\n\nNo architectural changes.");
       return flags.has("--exit-code") && body.length ? 1 : 0;
     }

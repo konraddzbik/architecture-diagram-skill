@@ -19,11 +19,11 @@ node <skill-dir>/references/spec.js lint architecture.html --json   # for a fix-
 | `2` | Warnings — fix them, or say in `architecture.md` why one stays |
 | `1` | Errors — the page is blank, broken or wrong; fix every one |
 
-Every finding carries a rule code, a location where it has one, and a fix hint:
+Every finding carries a rule code, a fix hint, and where it applies (the node id, or the flow and step; `AD002` also gives the file line):
 
 | Code | Severity | What it catches |
 |---|---|---|
-| `AD001`–`AD005` | error | The script can't run: no/unclosed `flows` object, `${…}` in a backtick string (with its line), a raw `</script>` cutting the script short, a raw `<!--`, a syntax error |
+| `AD001`–`AD005` | error | The script can't run: no/unclosed `flows` object, `${…}` in a backtick string (with its line), a raw `</script>` cutting the script short, a raw `<!--`, a syntax error in `flows`, `state` or `SOURCE` |
 | `AD010` | error | A step's `from`/`to` is not a node id |
 | `AD011`, `AD012` | error | Missing/duplicate node id; missing role or a role without a color rule |
 | `AD014` | error / warning | Tab without a flow / flow without a tab, duplicate tabs |
@@ -34,8 +34,10 @@ Every finding carries a rule code, a location where it has one, and a fix hint:
 | `AD031` | warning | Two wires of one flow cross (straight-line estimate on the authored grid) |
 | `AD032` | warning | Nodes < 24% apart in a row, or past `left` 78% / `top` 70% — they overlap or clip at 1280px |
 | `AD040`, `AD041` | warning | Grounded diagram (`SOURCE.commit` set): a node or step with neither evidence nor `assumed` |
-| `AD042` | error | A malformed evidence ref (must be `path`, `path:line` or `path:start-end`) |
+| `AD042` | error | A malformed evidence ref — must be repo-relative `path`, `path:line` or `path:start-end` (no absolute or `../` paths, lines from 1, start ≤ end) |
 | `AD043` | warning | `SOURCE.repo` is not an https URL (evidence shows as plain text) |
+| `AD044` | warning | Nodes or steps cite evidence but `SOURCE.commit` is empty — the refs aren't pinned, linked or checked |
+| `AD045` | info | Something is `assumed` without a reason — write `assumed:"why"` so the Assumptions list can say why |
 | `AD050` | info | Not grounded — fine for a design, wrong if you read a real repo |
 
 The tool evaluates the page's `flows` / `state` / `SOURCE` object literals in an empty `vm` context — the same code a browser runs when the file is opened.
@@ -47,15 +49,20 @@ node <skill-dir>/references/spec.js extract architecture.html > architecture.spe
 node <skill-dir>/references/spec.js diff old/architecture.html architecture.html          # Markdown, ready for a PR
 ```
 
-`diff` accepts HTML or an extracted JSON spec on either side and lists added/removed/changed components, modes, the source commit, and per-flow step changes (`+` / `−` / `~`). `--exit-code` exits `1` when anything changed. `window.archSpec()` in the page returns the same JSON as `extract`.
+`diff` accepts HTML or an extracted JSON spec on either side and lists added/removed/changed components, modes, the source commit, and per-flow step changes (`+` / `−` / `~`); added components and steps show their evidence (`src …`) or _(assumed: why)_. `--exit-code` exits `1` when anything changed; `--level=3` starts at `###` so the output nests under a heading in `architecture.md`. `window.archSpec()` in the page returns the same JSON as `extract`.
 
-To check a diagram on every PR, a workflow step like this does it (it needs the skill folder in the repo or on the runner):
+To check a diagram on every pull request, steps like these do it (the skill folder must be in the repo or on the runner; the diff step is skipped when the base branch has no diagram yet):
 
 ```yaml
 - run: node path/to/architecture-diagram/references/spec.js lint docs/architecture.html
-- run: |
-    git show origin/${{ github.base_ref }}:docs/architecture.html > /tmp/base.html || exit 0
-    node path/to/architecture-diagram/references/spec.js diff /tmp/base.html docs/architecture.html >> "$GITHUB_STEP_SUMMARY"
+- if: github.event_name == 'pull_request'
+  env:
+    BASE: ${{ github.base_ref }}
+  run: |
+    git fetch --depth=1 origin "$BASE"
+    if git show "origin/$BASE:docs/architecture.html" > "$RUNNER_TEMP/base.html" 2>/dev/null; then
+      node path/to/architecture-diagram/references/spec.js diff "$RUNNER_TEMP/base.html" docs/architecture.html >> "$GITHUB_STEP_SUMMARY"
+    fi
 ```
 
 ---
