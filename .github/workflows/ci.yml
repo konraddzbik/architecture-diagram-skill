@@ -28,8 +28,8 @@ jobs:
           node-version: 22
       - id: chrome
         uses: browser-actions/setup-chrome@v1
-      - name: Install puppeteer-core (outside the repo)
-        run: npm i --no-save --no-package-lock --prefix "$RUNNER_TEMP/pptr" puppeteer-core@24
+      - name: Install puppeteer-core and mermaid (outside the repo)
+        run: npm i --no-save --no-package-lock --prefix "$RUNNER_TEMP/pptr" puppeteer-core@24 mermaid@11
       - name: Headless UI regression tests
         env:
           NODE_PATH: ${{ runner.temp }}/pptr/node_modules

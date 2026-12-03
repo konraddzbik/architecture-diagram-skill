@@ -68,6 +68,20 @@ To check a diagram on every pull request, steps like these do it (the skill fold
 
 ---
 
+### Exporting static copies
+
+```bash
+node <skill-dir>/references/spec.js export architecture.html --mermaid [--flow=key] [--mode=key] [--level=3]   # Markdown, one mermaid code block per flow
+node <skill-dir>/references/spec.js export architecture.html --mermaid --raw                                 # bare Mermaid, no Markdown
+node <skill-dir>/references/spec.js export architecture.html --drawio [--mode=key] > architecture.drawio     # draw.io / diagrams.net
+```
+
+- **Mermaid:** each flow becomes a `sequenceDiagram` (participants in order of first use, numbered steps, `step title — route` as the message). A flow is drawn in its `onlyMode`, else in `--mode`, else in the first mode; per-mode labels follow that mode. A step whose component is hidden in that mode is left out and its number skipped, so numbers match the page (the Markdown and stderr name the skipped steps). Assumed steps use a dashed arrow and say *(assumed)*. Characters Mermaid would read as syntax (`; # < > " %`) are written as entity codes, so no label can end a statement, open HTML or carry a `%%{init}%%` directive. An unknown `--mode` or `--flow` is an error that lists the valid keys.
+- **draw.io:** one page with every component of the chosen mode at its position in the HTML, coloured by role (assumed ones dashed), and one edge per directed pair labelled with the flows (those that can play in that mode) and step numbers that use it. Components with evidence carry a tooltip of their refs and, with `SOURCE.commit` + an https `SOURCE.repo`, a link to the first ref at that commit, built with `SOURCE.link` exactly as the page builds it.
+- Both are snapshots generated from the HTML: payloads, chips and the step player stay in the interactive file. Regenerate them after every change.
+
+---
+
 ## 2. `screenshot.js` — needs `puppeteer-core` and a Chrome/Chromium binary
 
 ```bash

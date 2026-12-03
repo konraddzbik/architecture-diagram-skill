@@ -544,8 +544,11 @@ describe("architecture-diagram template (headless)", { skip: SKIP }, ()=>{
     await close();
   });
 
-  test("window.archSpec() equals `spec.js extract` (fixture and grounded), even after a drag and a mode switch", async ()=>{
-    for(const file of [FIXTURE, GROUNDED]){
+  test("window.archSpec() equals `spec.js extract` (fixture, grounded, GitLab link), even after a drag and a mode switch", async ()=>{
+    const gitlab = path.join(tmpDir, "gitlab.html");
+    fs.writeFileSync(gitlab, fs.readFileSync(GROUNDED, "utf8").replace('link: "{repo}/blob/{commit}/{path}#L{start}-L{end}"', ()=>'link: "{repo}/-/blob/{commit}/{path}#L{start}-{end}"'));
+    assert.match(fs.readFileSync(gitlab, "utf8"), /-\/blob\/\{commit\}/);
+    for(const file of [FIXTURE, GROUNDED, gitlab]){
       const { page, close } = await open(file);
       await page.evaluate(()=>{ nudgeNode(document.querySelector('.node[data-id="orch"]'), 1, 0); pickMode("prod"); });
       const live = await page.evaluate(()=>window.archSpec());

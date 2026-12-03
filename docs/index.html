@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Interactive Architecture Diagrams — live gallery</title>
+<meta name="description" content="Click-through, animated architecture diagrams made by the architecture-diagram agent skill. Open one and step through its flows." />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self'; base-uri 'none'; form-action 'none'" />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&family=JetBrains+Mono:wght@400;500&display=swap" />
+<style>
+  :root{
+    --bg:#0a0d12; --panel:#111620; --line:#1f2733; --text:#e6edf6; --muted:#8492a8; --accent:#46f9b8;
+    --sans: Inter, system-ui, -apple-system, "Segoe UI", sans-serif; --mono: "JetBrains Mono", ui-monospace, monospace;
+  }
+  @media (prefers-color-scheme: light){
+    :root{ --bg:#f6f7f9; --panel:#ffffff; --line:#dfe3ea; --text:#0f172a; --muted:#5b6474; --accent:#0f9d6e; }
+  }
+  *{ box-sizing:border-box; }
+  html,body{ margin:0; background:var(--bg); color:var(--text); font:15px/1.6 var(--sans); }
+  a{ color:inherit; }
+  .wrap{ max-width:1160px; margin:0 auto; padding:56px 24px 72px; }
+  header{ margin-bottom:40px; }
+  .eyebrow{ font:500 12px/1 var(--mono); letter-spacing:.14em; text-transform:uppercase; color:var(--accent); }
+  h1{ font-size:clamp(28px,4vw,40px); line-height:1.15; margin:14px 0 12px; letter-spacing:-.01em; }
+  .lead{ color:var(--muted); max-width:720px; margin:0; }
+  .lead code{ font:13px var(--mono); color:var(--text); }
+  .cta{ display:flex; gap:12px; flex-wrap:wrap; margin-top:22px; }
+  .btn{ display:inline-block; padding:9px 16px; border-radius:10px; border:1px solid var(--line); background:var(--panel); text-decoration:none; font-weight:600; font-size:14px; }
+  .btn.primary{ border-color:var(--accent); color:var(--accent); }
+  .btn:hover, .btn:focus-visible{ border-color:var(--accent); outline:none; }
+  .grid{ display:grid; grid-template-columns:repeat(auto-fill,minmax(330px,1fr)); gap:22px; }
+  .card{ display:flex; flex-direction:column; background:var(--panel); border:1px solid var(--line); border-radius:14px; overflow:hidden; text-decoration:none; transition:border-color .15s, transform .15s; }
+  .card:hover, .card:focus-visible{ border-color:var(--accent); transform:translateY(-2px); outline:none; }
+  @media (prefers-reduced-motion: reduce){ .card{ transition:none; } .card:hover, .card:focus-visible{ transform:none; } }
+  .card img{ display:block; width:100%; aspect-ratio:16/10; object-fit:cover; object-position:top left; border-bottom:1px solid var(--line); background:#0a0d12; }
+  .card .body{ padding:16px 18px 18px; }
+  .card h2{ font-size:17px; margin:0 0 6px; }
+  .card p{ margin:0 0 12px; color:var(--muted); font-size:14px; }
+  .tags{ display:flex; gap:6px; flex-wrap:wrap; }
+  .tag{ font:11px/1 var(--mono); padding:5px 8px; border-radius:6px; border:1px solid var(--line); color:var(--muted); }
+  .how{ margin-top:48px; padding-top:28px; border-top:1px solid var(--line); color:var(--muted); font-size:14px; }
+  .how kbd{ font:12px var(--mono); padding:1px 6px; border:1px solid var(--line); border-radius:5px; color:var(--text); }
+  footer{ margin-top:28px; color:var(--muted); font-size:13px; }
+</style>
+</head>
+<body>
+<main class="wrap">
+  <header>
+    <div class="eyebrow">architecture-diagram · agent skill</div>
+    <h1>Watch the data flow, step by step</h1>
+    <p class="lead">Every diagram below is one self-contained HTML file, made by an AI agent with the <b>architecture-diagram</b> skill from a short planning spec. Open one, pick a flow, and step through it: the active call lights up, its payload shows in the side panel, and the mode toggle swaps dev / prod (or v1 / v2) in place.</p>
+    <div class="cta">
+      <a class="btn primary" href="https://github.com/konraddzbik/architecture-diagram-skill#install">Install the skill</a>
+      <a class="btn" href="https://github.com/konraddzbik/architecture-diagram-skill">GitHub</a>
+    </div>
+  </header>
+
+  <section class="grid" aria-label="Example diagrams">
+    <a class="card" href="gallery/rag-eskadra-bielik.html">
+      <img src="gallery/rag-eskadra-bielik.png" alt="RAG system diagram: ingestion, embedding, vector search and LLM answer" loading="lazy" />
+      <div class="body">
+        <h2>RAG assistant</h2>
+        <p>Ingest documents, embed them, retrieve and answer with an LLM — offline (local models) vs online (cloud).</p>
+        <div class="tags"><span class="tag">RAG</span><span class="tag">offline / online</span><span class="tag">LLM</span></div>
+      </div>
+    </a>
+    <a class="card" href="gallery/auth-oauth2.html">
+      <img src="gallery/auth-oauth2.png" alt="OAuth2 login diagram with an external identity provider" loading="lazy" />
+      <div class="body">
+        <h2>OAuth2 login &amp; sessions</h2>
+        <p>Authorization-code flow with PKCE through an external IdP, session cookies and token refresh — dev vs prod.</p>
+        <div class="tags"><span class="tag">auth</span><span class="tag">dev / prod</span><span class="tag">redirects</span></div>
+      </div>
+    </a>
+    <a class="card" href="gallery/event-driven.html">
+      <img src="gallery/event-driven.png" alt="Event-driven microservices diagram with Kafka fan-out" loading="lazy" />
+      <div class="body">
+        <h2>Event-driven microservices</h2>
+        <p>Services that publish to Kafka and fan out to consumers — a v1 → v2 migration side by side.</p>
+        <div class="tags"><span class="tag">Kafka</span><span class="tag">v1 / v2</span><span class="tag">async</span></div>
+      </div>
+    </a>
+    <a class="card" href="gallery/cicd-pipeline.html">
+      <img src="gallery/cicd-pipeline.png" alt="CI/CD pipeline diagram from push to deploy and rollback" loading="lazy" />
+      <div class="body">
+        <h2>CI/CD pipeline</h2>
+        <p>From a push through build, test and image registry to deploy and rollback — staging vs production.</p>
+        <div class="tags"><span class="tag">GitHub Actions</span><span class="tag">staging / prod</span><span class="tag">rollback</span></div>
+      </div>
+    </a>
+    <a class="card" href="gallery/agentic-tool-calling.html">
+      <img src="gallery/agentic-tool-calling.png" alt="Agentic AI diagram with tool calls" loading="lazy" />
+      <div class="body">
+        <h2>Agent with tool calling</h2>
+        <p>An LLM agent that plans, calls tools and composes an answer — single agent vs a multi-agent setup.</p>
+        <div class="tags"><span class="tag">agents</span><span class="tag">tools</span><span class="tag">single / multi</span></div>
+      </div>
+    </a>
+  </section>
+
+  <section class="how">
+    <p><b>In a diagram:</b> <kbd>←</kbd> <kbd>→</kbd> step · <kbd>Space</kbd> play · <kbd>1</kbd>–<kbd>9</kbd> flow · <kbd>O</kbd> mode · <kbd>T</kbd> theme · <kbd>F</kbd> fullscreen. The URL tracks flow, mode and step, so a link opens on the step you were looking at.</p>
+    <p>Want one of your own system? Install the skill and ask your agent: <i>“Draw the architecture of this repo as an interactive diagram.”</i> It reads the code, cites <code>file:lines</code> for every component, and marks anything it inferred as assumed.</p>
+  </section>
+  <footer>MIT · <a href="https://github.com/konraddzbik/architecture-diagram-skill/blob/main/CHANGELOG.md">Changelog</a></footer>
+</main>
+</body>
+</html>
