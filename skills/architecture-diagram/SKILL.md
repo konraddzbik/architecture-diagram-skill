@@ -1,6 +1,6 @@
 ---
 name: architecture-diagram
-version: 1.6.0
+version: 1.7.0
 description: "Build interactive, click-through architecture diagrams for software systems — a self-contained single HTML file with animated step-by-step flows, mode toggles (dev/prod, offline/online, v1/v2), dark/light theme, and a side panel with payload details, plus a companion markdown description. Use when the user wants to visualize or design a system: architecture diagram, service map, data flow, RAG/agentic flow, microservices topology, integration diagram, CI/CD or data/ETL pipeline, multi-agent system, or onboarding diagram — or to design a new service's flows before building. Natural-language triggers: 'I'm building X, what should the flow look like', 'pokaż jak działa system', 'diagram architektury', 'wizualizacja systemu', 'klikany diagram'. Do NOT use for static diagrams that belong inline (Mermaid/PlantUML), slide decks, or printable/PDF handouts — this produces interactive HTML for browser consumption."
 license: MIT
 ---
@@ -26,7 +26,9 @@ Build single-file, drop-in HTML pages that let workshop attendees, clients, or n
 | "Add a diagram to a slide deck or PDF" (static, not interactive) | No — this produces interactive HTML, not images or slides |
 | "I just need a static boxes-and-arrows topology" (no flows/steps) | No — a Mermaid flowchart is enough |
 
-The differentiator is **interactivity + sequenced data flow**: if the value is "click through it and watch what happens", use this skill; if you need a static image, a slide, or an inline diagram, use Mermaid instead.
+The differentiator is **interactivity + sequenced data flow**: if the value is "click through it and watch what happens", use this skill; if you need a static image, a slide, or an inline diagram, use Mermaid instead. (Already have an interactive diagram and also want it static? `references/spec.js export` turns it into Mermaid or draw.io — see Step 5.)
+
+**Scope.** The skill writes two files (`architecture.html`, `architecture.md`) and reads only what you point it at. The bundled Node tools need no `npm install`, read only the file they are given and send nothing anywhere: `references/spec.js` and `mcp/server.js` parse a diagram without executing it; `references/screenshot.js` opens it in headless Chrome for a preview, and the MCP view runs it in the chat host's sandboxed frame. The generated page makes one network request, to Google Fonts (optional; it renders without them), and a Content Security Policy blocks everything else.
 
 ---
 
@@ -127,9 +129,17 @@ Save to the current working directory. Platform-specific overrides:
 
 Both should be self-sufficient — someone can read the markdown without opening the HTML, and vice versa.
 
+**Static fallbacks (optional).** When the `.md` will be read on GitHub, in a wiki or a PR, append a **Flows (static)** section generated from the finished HTML — every flow as a Mermaid sequence diagram, which those sites render inline:
+
+```bash
+node <skill-dir>/references/spec.js export architecture.html --mermaid --level=3 >> architecture.md
+```
+
+When the user asks for draw.io / diagrams.net (to edit by hand, or for Confluence), write `architecture.drawio` with `export architecture.html --drawio [--mode=prod] > architecture.drawio`. Both are generated from the HTML — never hand-write them, and regenerate them after every change to the diagram.
+
 ### Step 6 — Present the output
 
-Tell the user where the files were saved and how to open them (`open architecture.html` on macOS, `xdg-open architecture.html` on Linux, or just open in browser). If `present_files` is available (Claude.ai), call it to display the HTML first, then the markdown.
+Tell the user where the files were saved and how to open them (`open architecture.html` on macOS, `xdg-open architecture.html` on Linux, or just open in browser). If `present_files` is available (Claude.ai), call it to display the HTML first, then the markdown. If the `show_architecture_diagram` tool is available (this skill's MCP server, `mcp/server.js`), call it with the file's path — in hosts that support MCP Apps (Claude Desktop, VS Code Copilot, ChatGPT, Goose, Cursor) the diagram opens interactively inside the conversation; pass `flow`, `mode` and `step` to open on the step you are talking about.
 
 ---
 
@@ -141,7 +151,8 @@ Tell the user where the files were saved and how to open them (`open architectur
 | `assets/css-tokens.css` | If user asks to restyle (e.g. light theme, different brand colors). Standalone tokens you can splice into existing CSS. |
 | `references/flow-design-patterns.md` | When planning a new system from scratch. Heuristics for node placement, naming flows, sequencing steps, choosing modes. |
 | `references/component-library.md` | When building the nodes list. Copy-paste node snippets for User/API/Service/DB/Queue/Cache/LLM/Cron/External/etc. with proper roles and icons. |
-| `references/spec.js` | **Step 4** (`lint`), and when updating a diagram (`extract`, `diff`). Zero-dependency Node tool. |
+| `references/spec.js` | **Step 4** (`lint`), when updating a diagram (`extract`, `diff`), and for static copies (`export --mermaid` / `--drawio`, Step 5). Zero-dependency Node tool. |
+| `mcp/server.js`, `mcp/viewer.html` | Not read during generation. An optional MCP server (zero dependencies) that shows a finished diagram inline in MCP Apps hosts and lints it; setup in the repo README. |
 | `references/validation.md` | **Step 4.** `spec.js` rule codes and diffing, how to run `references/screenshot.js` (headless-Chrome previews + lint) and its exit codes, browser-console fallback. |
 | `examples/rag-eskadra-bielik.json` | Reference example: a real RAG system with 5 flows and offline/online modes. Read for topology layout, offline/online mode design (per-node tech/port swapping), and flow decomposition via `step_outline`. Payload/chip conventions are in the sections below, not the examples. |
 | `examples/auth-oauth2.json` | Reference example: an OAuth2 + session flow with dev/prod modes. Shows redirect flows and external IdP nodes. |

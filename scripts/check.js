@@ -5,8 +5,9 @@
  *   node scripts/check.js
  *
  * Verifies:
- *   - version is consistent across plugin.json, SKILL.md frontmatter, CHANGELOG, template
- *   - references/spec.js loads and lints the raw template with placeholder errors only
+ *   - version is consistent across plugin.json, SKILL.md frontmatter, CHANGELOG, template, MCP server/view
+ *   - references/spec.js loads and lints the raw template with placeholder errors only,
+ *     and every docs/gallery/*.html with no errors or warnings
  *   - SKILL.md frontmatter: name is kebab-case, description length within limits
  *   - every examples/*.json spec: valid JSON, modes referenced by nodes/flows exist,
  *     roles are template roles, node ids are unique, every step_outline line is
@@ -52,6 +53,12 @@ if (!changelog.includes(`## [${version}]`)) fail(`CHANGELOG.md has no "## [${ver
 
 const template = read(path.join(SKILL, 'assets/template.html'));
 if (!template.includes(`architecture-diagram-skill ${version}`)) fail(`template.html generator meta does not say ${version}`);
+
+// MCP server + view report the same version to hosts
+const mcpServer = read(path.join(SKILL, 'mcp/server.js'));
+if (!mcpServer.includes(`const VERSION = "${version}";`)) fail(`mcp/server.js VERSION does not say ${version}`);
+const mcpViewer = read(path.join(SKILL, 'mcp/viewer.html'));
+if (!mcpViewer.includes(`version: "${version}"`)) fail(`mcp/viewer.html appInfo version does not say ${version}`);
 
 // ── marketplace ─────────────────────────────────────────────────────────────
 const market = JSON.parse(read(path.join(ROOT, '.claude-plugin/marketplace.json')));
@@ -190,6 +197,14 @@ try {
   const spec = require(path.join(ROOT, 'skills/architecture-diagram/references/spec.js'));
   const bad = spec.lint(template).filter(f => f.severity !== 'info' && f.code !== 'AD020');
   bad.forEach(f => fail(`spec.js lint on template.html: ${f.code} ${f.message}`));
+  // the public gallery (GitHub Pages) shows only clean diagrams made from the current template
+  const gal = path.join(ROOT, 'docs/gallery');
+  const galFiles = fs.existsSync(gal) ? fs.readdirSync(gal).filter(f => f.endsWith('.html')) : [];
+  for (const f of galFiles) {
+    const html = read(path.join(gal, f));
+    spec.lint(html).filter(x => x.severity !== 'info').forEach(x => fail(`docs/gallery/${f}: ${x.code} ${x.message}`));
+    if (!html.includes('<meta name="generator" content="architecture-diagram-skill ')) fail(`docs/gallery/${f}: not made from the template (no generator meta)`);
+  }
 } catch (e) { fail(`references/spec.js does not load: ${e.message}`); }
 
 // ── report ──────────────────────────────────────────────────────────────────

@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Architecture diagram</title>
+<style>
+  html,body{ margin:0; background:#0a0d12; color:#8492a8; font: 13px/1.5 system-ui, sans-serif; }
+  .wait{ padding: 28px; }
+</style>
+</head>
+<body>
+<p class="wait" id="wait">Loading the architecture diagram…</p>
+<script>
+/* MCP Apps view (ui:// resource) for the architecture-diagram skill.
+   Speaks the MCP Apps postMessage protocol (spec 2026-01-26) without an SDK:
+   ui/initialize → ui/notifications/initialized → wait for
+   ui/notifications/tool-result, whose _meta["architecture-diagram/html"] holds the
+   self-contained diagram page; that page then replaces this document. The page's
+   own scripts run as usual. document.open() keeps the window but erases its event
+   listeners, so the message handler is attached again right after the write.
+   Everything lives in one IIFE: the diagram declares top-level consts
+   (flows, state, …) in the same global scope after document.write. */
+(function(){
+  var PROTOCOL = "2026-01-26";
+  var nextId = 1, pending = {}, shown = false, lastH = 0;
+  var hostContext = {}, hostCaps = {}, displayMode = "inline", observer = null;
+  function send(msg){ try{ window.parent.postMessage(msg, "*"); }catch(e){} }
+  function request(method, params){
+    var id = nextId++;
+    send({ jsonrpc: "2.0", id: id, method: method, params: params || {} });
+    return new Promise(function(res, rej){ pending[id] = { res: res, rej: rej }; });
+  }
+  function notify(method, params){ send({ jsonrpc: "2.0", method: method, params: params || {} }); }
+
+  /* Height of the content, not of the frame: the diagram's body has min-height:100vh,
+     so scrollHeight would never let the frame shrink. Only reported inline. */
+  function reportSize(){
+    if(displayMode !== "inline" || !document.body) return;
+    var cs = getComputedStyle(document.body);
+    var h = Math.ceil(document.body.getBoundingClientRect().height + (parseFloat(cs.marginTop) || 0) + (parseFloat(cs.marginBottom) || 0));
+    if(h && Math.abs(h - lastH) > 2){ lastH = h; notify("ui/notifications/size-changed", { height: h }); }
+  }
+  function fail(text){
+    var w = document.getElementById("wait");
+    if(w) w.textContent = text;
+    reportSize();
+  }
+  function canFullscreen(){
+    var modes = hostContext.availableDisplayModes;
+    return !Array.isArray(modes) || modes.indexOf("fullscreen") >= 0;
+  }
+  /* Put the diagram's own fullscreen layout in step with the host's display mode. */
+  function syncDiagram(mode){
+    displayMode = mode === "fullscreen" ? "fullscreen" : (mode === "pip" ? "pip" : "inline");
+    if(typeof toggleFullscreen !== "function") return;
+    try{ toggleFullscreen(displayMode === "fullscreen"); }catch(e){}
+    if(observer) observer.takeRecords();      /* our own change: not a user request to forward */
+    if(displayMode === "inline"){ lastH = 0; setTimeout(reportSize, 60); }
+  }
+  /* The diagram's F key / button toggled body.is-fullscreen: ask the host to match. */
+  function onDiagramFullscreen(){
+    if(!document.body) return;
+    var want = document.body.classList.contains("is-fullscreen") ? "fullscreen" : "inline";
+    if(want === (displayMode === "fullscreen" ? "fullscreen" : "inline")) return;
+    if(want === "fullscreen" && !canFullscreen()){ syncDiagram("inline"); return; }   /* host can't: stay inline */
+    displayMode = want;
+    request("ui/request-display-mode", { mode: want })
+      .then(function(r){ if(r && r.mode && r.mode !== want) syncDiagram(r.mode); })
+      .catch(function(){ syncDiagram("inline"); });
+  }
+
+  function applyView(view, q){
+    try{ history.replaceState(null, "", "#" + q.join("&")); }catch(e){}
+    try{ if(typeof applyHash === "function" && location.hash) applyHash(); }catch(e){}
+    try{  /* fallback when the URL can't carry a hash (about:srcdoc, some sandboxes) */
+      if(typeof state === "object" && (view.flow && state.flow !== view.flow || view.mode && state.mode !== view.mode)){
+        if(view.mode && typeof pickMode === "function") pickMode(view.mode);
+        if(view.flow && typeof pickFlow === "function") pickFlow(view.flow);
+      }
+      if(view.step && typeof state === "object" && state.step !== view.step - 1 && typeof go === "function") go(view.step - 1 - state.step);
+    }catch(e){}
+  }
+  function show(result){
+    var meta = (result && result._meta) || {};
+    var html = meta["architecture-diagram/html"];
+    var view = meta["architecture-diagram/view"] || {};
+    if(result && result.isError){ fail(((result.content || [])[0] || {}).text || "The diagram could not be opened."); return; }
+    if(typeof html !== "string" || !/^\s*<!doctype html/i.test(html)){ fail("No diagram in the tool result."); return; }
+    if(shown) return;
+    shown = true;
+    var q = [];
+    ["flow", "mode", "step"].forEach(function(k){ if(view[k] != null && view[k] !== "") q.push(k + "=" + encodeURIComponent(String(view[k]))); });
+    document.open();
+    document.write(html);
+    document.close();
+    window.addEventListener("message", onMessage);        /* document.open() erased it */
+    /* inline, the frame should hug the diagram instead of filling a viewport */
+    var st = document.createElement("style");
+    st.textContent = "html,body{min-height:0 !important;height:auto !important}";
+    (document.head || document.documentElement).appendChild(st);
+    /* open on the requested view once the diagram has booted (it renders in two frames) */
+    if(q.length) requestAnimationFrame(function(){ requestAnimationFrame(function(){ setTimeout(function(){ applyView(view, q); }, 0); }); });
+    try{ new ResizeObserver(reportSize).observe(document.body); }catch(e){ setInterval(reportSize, 500); }
+    setTimeout(reportSize, 50);
+    try{ observer = new MutationObserver(onDiagramFullscreen); observer.observe(document.body, { attributes: true, attributeFilter: ["class"] }); }catch(e){}
+    /* the host may open the view in fullscreen already */
+    if(displayMode === "fullscreen") requestAnimationFrame(function(){ requestAnimationFrame(function(){ syncDiagram("fullscreen"); }); });
+    /* links (evidence at a commit) open through the host: a sandboxed frame can't open tabs */
+    document.addEventListener("click", function(ev){
+      var a = ev.target && ev.target.closest ? ev.target.closest("a[href]") : null;
+      if(!a || !/^https?:/i.test(a.href) || !hostCaps.openLinks) return;
+      ev.preventDefault();
+      request("ui/open-link", { url: a.href }).catch(function(){});
+    }, true);
+  }
+  function onMessage(ev){
+    if(ev.source !== window.parent) return;              /* only the host talks to us */
+    var m = ev.data;
+    if(!m || m.jsonrpc !== "2.0") return;
+    if(m.id != null && !m.method){                       /* response to our request */
+      var p = pending[m.id];
+      if(p){ delete pending[m.id]; if(m.error) p.rej(m.error); else p.res(m.result); }
+      return;
+    }
+    if(m.method === "ui/notifications/tool-result") show(m.params);
+    else if(m.method === "ui/notifications/tool-cancelled") fail("The diagram request was cancelled.");
+    else if(m.method === "ui/notifications/host-context-changed"){
+      var c = m.params || {};
+      for(var k in c) if(Object.prototype.hasOwnProperty.call(c, k)) hostContext[k] = c[k];
+      if(c.displayMode && c.displayMode !== displayMode) syncDiagram(c.displayMode);
+    }
+    else if(m.id != null && (m.method === "ui/resource-teardown" || m.method === "ping")) send({ jsonrpc: "2.0", id: m.id, result: {} });
+    else if(m.id != null) send({ jsonrpc: "2.0", id: m.id, error: { code: -32601, message: "method not found: " + m.method } });
+  }
+  window.addEventListener("message", onMessage);
+  request("ui/initialize", {
+    appInfo: { name: "architecture-diagram", version: "1.7.0" },
+    appCapabilities: { availableDisplayModes: ["inline", "fullscreen"] },
+    protocolVersion: PROTOCOL
+  }).then(function(r){
+    hostContext = (r && r.hostContext) || {};
+    hostCaps = (r && r.hostCapabilities) || {};
+    if(hostContext.displayMode) displayMode = hostContext.displayMode;
+    notify("ui/notifications/initialized"); reportSize();
+  }).catch(function(){ notify("ui/notifications/initialized"); });
+})();
+</script>
+</body>
+</html>

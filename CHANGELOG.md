@@ -4,6 +4,92 @@ All notable changes to the **architecture-diagram** skill are documented here.
 The format is loosely based on [Keep a Changelog](https://keepachangelog.com/),
 and the project follows [Semantic Versioning](https://semver.org/).
 
+## [1.7.0] — 2026-12-03
+
+Reach release. A diagram can now leave its HTML file, show up inside the chat,
+and be seen before anyone installs the skill. Diagrams made with 1.6.0 need no
+regeneration; the template changed only in `archSpec()` (below).
+
+### Added
+- **Mermaid and draw.io export (#29).** `references/spec.js export` builds
+  static copies from a finished diagram without running it:
+  - `--mermaid` gives one `sequenceDiagram` per flow, as Markdown with a
+    mermaid code block for each (`--level=N` sets the heading depth, `--raw`
+    gives bare Mermaid). `--flow` and `--mode` pick a flow and a mode.
+  - Per-mode labels follow the chosen mode. A step hidden in that mode keeps
+    its number gap, so numbers match the page. Assumed steps get a dashed
+    arrow and say *(assumed)*. `; # < > " %` are written as entity codes, so
+    no label can break the diagram or carry a `%%{init}%%` directive. Ids
+    that would sanitize alike stay distinct. An unknown `--mode`, `--flow`
+    or option is an error, not a silent fallback.
+  - `--drawio` writes a `.drawio` file. It contains the mode's components at
+    their positions, coloured by role, with assumed ones dashed. There is one
+    edge per directed pair, labelled with the flows (playable in that mode)
+    and step numbers that use it. Cited components carry their evidence as a
+    tooltip and as a link to the pinned commit, built with `SOURCE.link` as on
+    the page (GitLab works). Characters XML can't hold are dropped.
+  - SKILL.md Step 5: when `architecture.md` will be read on GitHub or in a
+    wiki, append the Mermaid export as a "Flows (static)" section. Write the
+    draw.io file only when asked.
+- **MCP App: the diagram inline in chat (#28).** A new
+  `skills/architecture-diagram/mcp/server.js`: a stdio MCP server for
+  Node ≥ 18 with no dependencies.
+  - `show_architecture_diagram {path, flow?, mode?, step?}` opens the diagram
+    as an interactive [MCP App](https://modelcontextprotocol.io/docs/extensions/apps),
+    using a `ui://` view with `text/html;profile=mcp-app` (spec 2026-01-26).
+    It can open on a given step. The model gets a text summary of the
+    components and flows; the page's HTML goes only to the view.
+  - `lint_architecture_diagram {path}` returns `spec.js lint` findings in any
+    MCP client.
+  - Files: only `.html` files of up to 5 MB, inside the allowed folders:
+    `ARCH_DIAGRAM_ROOTS`, the client's MCP `roots`, and the start folder
+    unless it is `/` or the home folder (where Claude Desktop starts
+    servers). Symlinks are resolved before the check, and the file is read
+    through one descriptor. The server parses the page and never executes
+    it; the view runs it in the host's sandbox, and neither tool can be
+    called from the view (`visibility: ["model"]`).
+  - The view hugs the diagram's height, so the frame can also shrink. It
+    asks for fullscreen only when the host offers it, and follows the host's
+    answer, `host-context-changed` and a view opened in fullscreen. A tool
+    call that arrives before the client's roots waits for them (up to 2 s). With `openLinks`, evidence links
+    open through the host.
+  - Renders inline in Claude Desktop, VS Code GitHub Copilot,
+    ChatGPT, Goose and Cursor. Terminal clients, Claude Code included, get
+    the summary and the lint tool.
+- **Live gallery (#21).** `docs/gallery/` holds five diagrams built with the
+  skill from the `examples/*.json` archetypes: RAG, OAuth2, event-driven,
+  CI/CD and multi-agent. GitHub Pages serves them, and the README links the
+  gallery above the install steps.
+- **Demo GIF and scope statement (#22).** The README opens with a recorded
+  click-through. The README and SKILL.md state exactly what the skill and its
+  helpers touch: two files written, nothing executed, nothing sent, and an
+  optional request to Google Fonts. Marketplace listings are still open in
+  #22.
+
+### Fixed
+- `window.archSpec()` and `spec.js extract` now both carry `source.link` when a
+  diagram uses a non-default link pattern (GitLab, …). `diff` still compares
+  only repo and commit, so 1.6.0 specs diff cleanly.
+
+### Tests
+- `tests/export.test.js` covers:
+  - Mermaid: structure, mode selection, numbering gaps, escaping
+    (`%%` directives included), id collisions, and a render of
+    fixture, grounded and hostile exports through real mermaid@11;
+  - draw.io: well-formedness, edges per mode, `SOURCE.link` links,
+    double escaping, XML-illegal characters;
+  - CLI option errors.
+- `tests/mcp.test.js` covers:
+  - the JSON-RPC methods and the MCP Apps metadata;
+  - the tools, including that the summary carries no markup;
+  - file access: outside the roots, `../`, symlinks, `ARCH_DIAGRAM_ROOTS`,
+    size;
+  - the stdio transport;
+  - the view in a mock host: handshake, the requested step, size reports,
+    the fullscreen request, ignoring messages that don't come from the host.
+- `scripts/check.js` checks that the MCP server and view report the plugin's
+  version, and lints every gallery diagram.
+
 ## [1.6.0] — 2026-12-03
 
 Trust release, driven by the December competitive re-check (#6). Other tools now

@@ -11,6 +11,7 @@
 </p>
 
 <p align="center">
+  <a href="https://konraddzbik.github.io/architecture-diagram-skill/"><b>▶ Open the live gallery</b></a> ·
   <a href="#install"><b>Install</b></a> ·
   <a href="#try-it"><b>Try It</b></a> ·
   <a href="#example-prompts"><b>Examples</b></a> ·
@@ -18,6 +19,11 @@
 </p>
 
 > Build click-through, animated system architecture diagrams as a single HTML file. Drop it into a workshop, design review, or onboarding doc and let people **watch the data flow** instead of reading static boxes-and-arrows.
+
+<p align="center">
+  <a href="https://konraddzbik.github.io/architecture-diagram-skill/"><img src="docs/demo.gif" alt="Clicking through a diagram: switching flows, stepping through calls with payloads in the side panel, toggling dev/prod" width="800" /></a><br/>
+  <sub><b><a href="https://konraddzbik.github.io/architecture-diagram-skill/">Open the live gallery →</a></b> five real diagrams (RAG, OAuth2, event-driven, CI/CD, multi-agent) you can click through before installing anything.</sub>
+</p>
 
 This is an [Agent Skill](https://www.mintlify.com/blog/skill-md) — a folder of instructions any compatible AI coding agent loads on demand. When you ask for an architecture diagram, this skill takes over and produces a self-contained `architecture.html` plus a companion `architecture.md` description. Works with Claude Code, Gemini CLI, GitHub Copilot CLI, OpenCode, Cursor, and any tool supporting the SKILL.md standard.
 
@@ -38,9 +44,13 @@ Each generated diagram includes:
 - **Grounded in your code** — when drawn from a repo, every component and step cites its `file:lines` at a pinned commit (clickable in the side panel); anything the agent only inferred is marked *assumed* (dashed node with a label, dashed wire with a `?` on its step number, and the reason in the side panel), never passed off as fact
 - **Shareable views** — the URL tracks flow, mode and step (`#flow=checkout&mode=prod&step=3`), so you can link a reviewer straight to one step
 - **Lint, extract & diff without a browser** — `references/spec.js lint` checks a diagram (rule codes + fix hints, so the agent fixes its own output), `extract` prints it as deterministic JSON, `diff` shows what changed in the architecture between two versions as Markdown for a PR
+- **Static copies** — `spec.js export` turns a diagram into Mermaid sequence diagrams (render inline on GitHub, in wikis and PRs) or a `.drawio` file for diagrams.net / Confluence, evidence links included
+- **Inline in chat** — an optional zero-dependency MCP server opens the diagram interactively inside Claude Desktop, VS Code Copilot, ChatGPT, Goose or Cursor ([setup](#show-it-inline-in-chat-mcp-app))
 - **Self-linting** — the page warns in the console about unknown node ids, flows without tabs, and leftover placeholders; `references/screenshot.js` prints the same list and exits non-zero on JavaScript errors (`1`) or lint warnings (`2`)
 
 No build step. No dependencies. One HTML file you can email, host, or open locally.
+
+**What it touches.** The skill writes two files (`architecture.html`, `architecture.md`) and reads only what you point it at. Its Node helpers have no dependencies to install, read only the file they're given and send nothing anywhere: `spec.js` and the MCP server parse a diagram without executing it, `screenshot.js` opens it in headless Chrome for a preview, and the MCP view runs it in the chat host's sandboxed frame (open only diagrams you trust there, as with any HTML). The generated page makes one request, to Google Fonts (optional), and a Content Security Policy blocks everything else. Changes are in the [CHANGELOG](CHANGELOG.md).
 
 Battle-tested on a public RAG workshop (Eskadra Bielik) and several internal design reviews.
 
@@ -225,6 +235,24 @@ The skill activates automatically when you ask for an architecture diagram, syst
 3. Upload `architecture-diagram.zip`
 4. Toggle the skill **on** in your skills list
 
+### Show it inline in chat (MCP App)
+
+`skills/architecture-diagram/mcp/server.js` is a small MCP server (Node ≥ 18, no `npm install`) with two tools:
+
+- `show_architecture_diagram { path, flow?, mode?, step? }` opens a diagram as an interactive [MCP App](https://modelcontextprotocol.io/docs/extensions/apps) inside the conversation, optionally on a given step, and gives the model a text summary of its components and flows (the HTML goes only to the view, not into the model's context);
+- `lint_architecture_diagram { path }` returns the `spec.js lint` findings, in any MCP client.
+
+It reads only `.html` files (up to 5 MB) inside the allowed folders: those listed in `ARCH_DIAGRAM_ROOTS` (`:`-separated, `;` on Windows), the client's workspace roots when the client shares them (MCP `roots`), and the folder it was started in unless that is `/` or your home folder. Symlinks are resolved first. Claude Desktop starts servers in `/`, so set `ARCH_DIAGRAM_ROOTS` there — in `claude_desktop_config.json`:
+
+```json
+{ "mcpServers": { "architecture-diagram": {
+    "command": "node",
+    "args": ["/abs/path/to/architecture-diagram-skill/skills/architecture-diagram/mcp/server.js"],
+    "env": { "ARCH_DIAGRAM_ROOTS": "/abs/path/to/your/projects" } } } }
+```
+
+Other clients take the same `command` + `args`. The diagram renders inline in hosts that support MCP Apps — Claude Desktop, VS Code GitHub Copilot, ChatGPT, Goose, Cursor. Claude Code, Gemini CLI and other terminal clients get the text summary and lint tool; open the HTML file in a browser there. (claude.ai custom connectors need a remote HTTP server; this one speaks stdio only.)
+
 ---
 
 ## Try it
@@ -274,7 +302,10 @@ architecture-diagram-skill/
 ├── .github/workflows/ci.yml          # Runs scripts/check.js and the headless UI tests on every push / PR
 ├── scripts/
 │   └── check.js                      # Dependency-free integrity checks (versions, examples, template)
+├── docs/                             # GitHub Pages: the live gallery (docs/gallery/*.html) and the demo GIF
 ├── tests/
+│   ├── spec.test.js, export.test.js  # spec.js lint / extract / diff / export (Node only)
+│   ├── mcp.test.js                   # MCP server + its view in a mock host
 │   └── ui.test.js                    # Headless-Chrome UI regression tests (puppeteer-core, see tests/README.md)
 ├── evals/                            # Behavioral evals for `claude plugin eval` (see evals/README.md)
 ├── skills/
@@ -289,11 +320,14 @@ architecture-diagram-skill/
 │       │   ├── event-driven.json         # Kafka fan-out, v1 vs v2 migration modes
 │       │   ├── cicd-pipeline.json        # GitHub Actions deploy, staging/prod modes
 │       │   └── agentic-tool-calling.json # Multi-agent AI with tool calls
+│       ├── mcp/
+│       │   ├── server.js             # Optional MCP server: show the diagram inline (MCP Apps) + lint
+│       │   └── viewer.html           # The MCP Apps view that hosts the diagram
 │       └── references/
 │           ├── flow-design-patterns.md   # Layout heuristics, naming, sequencing
 │           ├── component-library.md      # Copy-paste node snippets
 │           ├── validation.md             # How to check a generated diagram (lint codes, diff, screenshots, console)
-│           ├── spec.js                   # Zero-dependency lint / extract / diff for generated diagrams
+│           ├── spec.js                   # Zero-dependency lint / extract / diff / export (Mermaid, draw.io)
 │           └── screenshot.js             # Optional puppeteer-based layout spot-check (prints lint warnings)
 ├── CHANGELOG.md
 ├── README.md
@@ -305,6 +339,9 @@ The HTML template is the heart of the skill — Claude copies it and edits a han
 
 ---
 ## Demo
+
+**[Live gallery](https://konraddzbik.github.io/architecture-diagram-skill/)** — open and click through real diagrams in your browser.
+
 Template content:
 <img width="1585" height="958" alt="image" src="https://github.com/user-attachments/assets/0677c5b3-8eff-4d79-acef-2a67a757e8a7" />
 Dark theme:

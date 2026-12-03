@@ -4,6 +4,9 @@
    node spec.js lint    architecture.html [--json]       check a generated diagram
    node spec.js extract architecture.html [--full]       print its normalized spec (JSON)
    node spec.js diff    old.html|old.json new.html|new.json [--exit-code] [--level=N]
+   node spec.js export  architecture.html --mermaid [--flow=key] [--mode=key] [--raw]
+                                                         one sequence diagram per flow (Markdown, or raw with --raw)
+   node spec.js export  architecture.html --drawio [--mode=key] > architecture.drawio
                                                          Markdown "what changed in the architecture"
 
    lint exit codes: 0 = clean (info only), 2 = warnings, 1 = errors (or unreadable input).
@@ -31,6 +34,7 @@ function decode(s){
     return Object.prototype.hasOwnProperty.call(ENT, e) ? ENT[e] : m;
   });
 }
+const DEFAULT_LINK = "{repo}/blob/{commit}/{path}#L{start}-L{end}";   /* the template's SOURCE.link default (GitHub / Gitea) */
 const collapse = s => String(s == null ? "" : s).replace(/[\s ]+/g, " ").trim();
 const textOf = html => collapse(decode(String(html).replace(/<[^>]*>/g, "")));
 function attrs(str){
@@ -491,7 +495,7 @@ function buildSpec(p, full){
     spec: 1,
     generator: p.generator,
     title: p.title,
-    source: (src.repo || src.commit) ? { repo: src.repo || undefined, commit: src.commit || undefined } : undefined,
+    source: (src.repo || src.commit) ? { repo: src.repo || undefined, commit: src.commit || undefined, link: src.link && src.link !== DEFAULT_LINK ? src.link : undefined } : undefined,
     modes: p.modes.map(m => ({ key: m.key, label: m.label })),
     nodes: p.nodes.map(n => {
       const alt = {};
@@ -745,7 +749,8 @@ function diffSpecs(A, B, level){
   }
   const modeKeys = x => x.modes.map(m => m.key).join(", ");
   if(modeKeys(A) !== modeKeys(B)) lines.push(h + "Modes", `- ${q(modeKeys(A) || undefined)} → ${q(modeKeys(B) || undefined)}`, "");
-  if(JSON.stringify(A.source) !== JSON.stringify(B.source)) lines.push(h + "Source", `- ${q(A.source && A.source.commit)} → ${q(B.source && B.source.commit)}`, "");
+  const pin = s => JSON.stringify(s ? [s.repo, s.commit] : null);
+  if(pin(A.source) !== pin(B.source)) lines.push(h + "Source", `- ${q(A.source && A.source.commit)} → ${q(B.source && B.source.commit)}`, "");
 
   const flowsA = new Map(A.flows.map(f => [f.key, f])), flowsB = new Map(B.flows.map(f => [f.key, f]));
   const fl = [];
@@ -771,6 +776,139 @@ function diffSpecs(A, B, level){
   });
   if(fl.length) lines.push(h + "Flows", ...fl, "");
   return lines;
+}
+
+/* ─── export: Mermaid / draw.io ────────────────────────────────────────
+   Static handoffs generated from the spec — never a replacement for the
+   interactive file, a fallback for GitHub, wikis and editors. */
+
+/* The mode a flow is shown in: its onlyMode, else the requested one, else the first. */
+function modeFor(spec, flow, want){
+  const keys = spec.modes.map(m => m.key);
+  if(flow.onlyMode && (!keys.length || keys.includes(flow.onlyMode))) return flow.onlyMode;
+  return want && keys.includes(want) ? want : (keys[0] || null);
+}
+const visibleIn = (n, mode) => !mode || !n.modes || n.modes.includes(mode);
+/* per-mode attributes are data-<key>-<mode>, which the HTML parser lowercases */
+const textIn = (n, key, mode) => {
+  const m = mode && String(mode).toLowerCase(), b = n.byMode && n.byMode[key];
+  return (m && b && b[m] !== undefined) ? b[m] : n[key];
+};
+
+/* Mermaid treats ";" as a statement break, "#" as an entity start and "%%" as a comment or an
+   %%{init}%% directive (which could restyle the whole diagram); <, > could open HTML. */
+const mmd = t => collapse(t).replace(/[#;<>"%]/g, c => "#" + c.charCodeAt(0) + ";");
+/* Output ids: node ids reduced to [A-Za-z0-9_], made unique (a-b and a.b, or two non-Latin
+   ids, would otherwise become one participant / one cell). Deterministic: spec node order. */
+function outIds(spec){
+  const map = new Map(), used = new Set();
+  spec.nodes.forEach(n => {
+    const base = "n_" + String(n.id).replace(/[^A-Za-z0-9_]/g, "_");
+    let id = base, k = 2;
+    while(used.has(id)) id = base + "_" + k++;
+    used.add(id); map.set(n.id, id);
+  });
+  return map;
+}
+
+function toMermaid(spec, opts){
+  opts = opts || {};
+  const byId = new Map(spec.nodes.map(n => [n.id, n])), ids = outIds(spec);
+  const blocks = [];
+  spec.flows.filter(f => !opts.flow || f.key === opts.flow).forEach(f => {
+    const mode = modeFor(spec, f, opts.mode);
+    const shown = s => byId.has(s.from) && byId.has(s.to) && visibleIn(byId.get(s.from), mode) && visibleIn(byId.get(s.to), mode);
+    const idx = f.steps.map((s, i) => shown(s) ? i : -1).filter(i => i >= 0);
+    const hidden = f.steps.map((s, i) => i + 1).filter(n => !idx.includes(n - 1));
+    const modeLabel = mode && spec.modes.length > 1 ? (spec.modes.find(m => m.key === mode) || {}).label || mode : "";
+    if(!idx.length){ blocks.push({ key: f.key, name: f.name || f.key, mode: modeLabel, note: f.note, hidden, code: null }); return; }
+    const order = [];
+    idx.forEach(i => [f.steps[i].from, f.steps[i].to].forEach(id => { if(!order.includes(id)) order.push(id); }));
+    const lines = ["sequenceDiagram"];
+    order.forEach(id => {
+      const n = byId.get(id);
+      const label = textIn(n, "label", mode) || id;
+      lines.push(`  participant ${ids.get(id)} as ${mmd(label + (n.assumed !== undefined ? " (assumed)" : ""))}`);
+    });
+    /* numbers match the page: a step hidden in this mode leaves a gap instead of renumbering */
+    let next = -1;
+    idx.forEach(i => {
+      const s = f.steps[i];
+      if(i !== next) lines.push(`  autonumber ${i + 1}`);
+      next = i + 1;
+      const text = mmd((s.title || "") + (s.route ? " — " + s.route : "") + (s.assumed !== undefined ? " (assumed)" : ""));
+      lines.push(`  ${ids.get(s.from)}${s.assumed !== undefined ? "-->>" : "->>"}${ids.get(s.to)}: ${text || " "}`);
+    });
+    blocks.push({ key: f.key, name: f.name || f.key, mode: modeLabel, note: f.note, hidden, code: lines.join("\n") });
+  });
+  return blocks;
+}
+
+/* XML 1.0 can't carry control characters or lone surrogates at all — drop them. */
+const xmlClean = t => String(t).replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "");
+const xmlAttr = t => xmlClean(t).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/\n/g, "&#10;");
+const htmlText = t => String(t).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+/* The page's evidenceHref, verbatim in behaviour: SOURCE.link pattern (GitLab, …) or the
+   GitHub/Gitea default; only a pinned commit and an https repo give a link. */
+function evidenceLink(spec, ref){
+  const src = spec.source || {};
+  if(!src.commit || !refOk(ref)) return null;
+  const repo = String(src.repo || "").replace(/\/+$/, "");
+  if(!/^https:\/\/[^\s"'<>]+$/.test(repo)) return null;
+  const m = REF_RE.exec(ref);
+  const path = m[1].split("/").map(encodeURIComponent).join("/");
+  let pattern = typeof src.link === "string" && src.link ? src.link : DEFAULT_LINK;
+  if(!m[2]) pattern = pattern.split("#")[0];
+  else if(!m[3]) pattern = pattern.replace(/-L?\{end\}/, "");
+  const href = pattern.replace(/\{(repo|commit|path|start|end)\}/g, (_, k) =>
+    k === "repo" ? repo : k === "commit" ? encodeURIComponent(String(src.commit)) : k === "path" ? path : k === "start" ? m[2] : (m[3] || m[2]));
+  return /^https:\/\/[^\s"'<>]+$/.test(href) ? href : null;
+}
+const ROLE_COLOR = { user:"#46f9b8", orch:"#6aa9ff", compute:"#ff6b8a", embed:"#ffc14d", vector:"#b388ff", seed:"#ff9457", ext:"#94a3b8" };
+/* Stage size the % positions are scaled to (a 1280px-laptop stage is ~730×460; this keeps the aspect, roomier). */
+const STAGE = { w: 1100, h: 700 };
+
+function toDrawio(spec, opts){
+  opts = opts || {};
+  const mode = opts.mode && spec.modes.some(m => m.key === opts.mode) ? opts.mode : (spec.modes[0] && spec.modes[0].key) || null;
+  const cells = ['<mxCell id="0"/>', '<mxCell id="1" parent="0"/>'], oid = outIds(spec);
+  const shown = spec.nodes.filter(n => visibleIn(n, mode));
+  const ids = new Set(shown.map(n => n.id));
+  shown.forEach((n, i) => {
+    const color = ROLE_COLOR[n.role] || "#94a3b8";
+    const lines = [`<b>${htmlText(textIn(n, "label", mode) || n.id)}</b>`];
+    const tech = textIn(n, "tech", mode), port = textIn(n, "port", mode);
+    if(tech) lines.push(`<font style="font-size:10px">${htmlText(tech)}</font>`);
+    if(port) lines.push(`<font style="font-size:10px;color:#64748b">${htmlText(port)}</font>`);
+    if(n.assumed !== undefined) lines.push(`<i style="font-size:9px">assumed${n.assumed === true ? "" : ": " + htmlText(n.assumed)}</i>`);
+    const style = `rounded=1;whiteSpace=wrap;html=1;arcSize=12;fillColor=${color};fillOpacity=18;strokeColor=${color};strokeWidth=2;fontColor=#0f172a;align=left;spacingLeft=10;verticalAlign=middle;` + (n.assumed !== undefined ? "dashed=1;" : "");
+    const x = Math.round(((n.x === undefined ? 2 + (i % 4) * 24 : n.x) / 100) * STAGE.w), y = Math.round(((n.y === undefined ? 8 + Math.floor(i / 4) * 30 : n.y) / 100) * STAGE.h);
+    const geo = `<mxGeometry x="${x}" y="${y}" width="170" height="${70 + 14 * (lines.length - 2)}" as="geometry"/>`;
+    if(n.src){
+      /* evidence travels along: tooltip with every ref, link to the first one at the pinned commit */
+      const href = evidenceLink(spec, n.src[0]);
+      const tip = "src: " + n.src.join("; ") + (spec.source && spec.source.commit ? " @ " + spec.source.commit : "");
+      cells.push(`<UserObject label="${xmlAttr(lines.join("<br>"))}" tooltip="${xmlAttr(htmlText(tip))}"${href ? ` link="${xmlAttr(href)}"` : ""} id="${xmlAttr(oid.get(n.id))}"><mxCell style="${style}" vertex="1" parent="1">${geo}</mxCell></UserObject>`);
+    } else cells.push(`<mxCell id="${xmlAttr(oid.get(n.id))}" value="${xmlAttr(lines.join("<br>"))}" style="${style}" vertex="1" parent="1">${geo}</mxCell>`);
+  });
+  /* one edge per directed pair, labelled with the flows and step numbers that use it */
+  const edges = new Map();
+  spec.flows.filter(f => !mode || modeFor(spec, f, mode) === mode).forEach(f => f.steps.forEach((s, i) => {   /* flows that can play in this mode */
+    if(!ids.has(s.from) || !ids.has(s.to)) return;
+    const key = s.from + "\u0000" + s.to;
+    if(!edges.has(key)) edges.set(key, { from: s.from, to: s.to, uses: [], assumed: true });
+    const e = edges.get(key);
+    e.uses.push(`${f.name || f.key} ${i + 1}`);
+    if(s.assumed === undefined) e.assumed = false;
+  }));
+  let k = 0;
+  edges.forEach(e => {
+    const label = e.uses.length > 3 ? e.uses.slice(0, 3).join(", ") + ` +${e.uses.length - 3}` : e.uses.join(", ");
+    const style = "edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeColor=#64748b;fontSize=9;" + (e.assumed ? "dashed=1;" : "");
+    cells.push(`<mxCell id="e${k++}" value="${xmlAttr(htmlText(label))}" style="${style}" edge="1" parent="1" source="${xmlAttr(oid.get(e.from))}" target="${xmlAttr(oid.get(e.to))}"><mxGeometry relative="1" as="geometry"/></mxCell>`);
+  });
+  const name = (spec.title || "Architecture") + (mode && spec.modes.length > 1 ? " · " + ((spec.modes.find(m => m.key === mode) || {}).label || mode) : "");
+  return `<mxfile host="architecture-diagram-skill">\n  <diagram id="architecture" name="${xmlAttr(name)}">\n    <mxGraphModel grid="1" gridSize="10" guides="1" page="0" math="0" shadow="0">\n      <root>\n        ${cells.join("\n        ")}\n      </root>\n    </mxGraphModel>\n  </diagram>\n</mxfile>\n`;
 }
 
 /* ─── CLI ───────────────────────────────────────────────────────────── */
@@ -801,7 +939,7 @@ function loadSpec(file, full){
 function main(argv){
   const args = argv.filter(a => !a.startsWith("--")), flags = new Set(argv.filter(a => a.startsWith("--")));
   const [cmd, ...files] = args;
-  const usage = "usage: node spec.js lint <file.html> [--json] | extract <file.html> [--full] | diff <old> <new> [--exit-code] [--full] [--level=N]";
+  const usage = "usage: node spec.js lint <file.html> [--json] | extract <file.html> [--full] | diff <old> <new> [--exit-code] [--full] [--level=N] | export <file> --mermaid [--flow=key] [--mode=key] [--raw] [--level=N] | export <file> --drawio [--mode=key]";
   try{
     if(cmd === "lint" && files.length === 1){
       const findings = lint(readText(files[0]));
@@ -827,6 +965,29 @@ function main(argv){
       console.log(body.length ? [head, "", ...body].join("\n").trimEnd() : head + "\n\nNo architectural changes.");
       return flags.has("--exit-code") && body.length ? 1 : 0;
     }
+    if(cmd === "export" && files.length === 1 && (flags.has("--mermaid") !== flags.has("--drawio"))){
+      const known = ["--mermaid", "--drawio", "--raw", "--flow=", "--mode=", "--level="];
+      const bad = argv.filter(a => a.startsWith("--") && !known.some(k => k.endsWith("=") ? a.startsWith(k) : a === k));
+      if(bad.length) throw new Error(`unknown option ${bad[0]} (write values as --mode=prod)`);
+      const opt = name => { const a = argv.find(x => x.startsWith("--" + name + "=")); return a === undefined ? undefined : a.slice(name.length + 3); };
+      ["flow", "mode", "level"].forEach(k => { if(opt(k) === "") throw new Error(`--${k}= needs a value`); });
+      const spec = loadSpec(files[0]);
+      const mode = opt("mode");
+      if(mode !== undefined && !spec.modes.some(m => m.key === mode)) throw new Error(`no mode "${mode}"` + (spec.modes.length ? ` — modes: ${spec.modes.map(m => m.key).join(", ")}` : " — this diagram has no modes"));
+      if(flags.has("--drawio")){ process.stdout.write(toDrawio(spec, { mode })); return 0; }
+      const flow = opt("flow");
+      if(flow !== undefined && !spec.flows.some(f => f.key === flow)) throw new Error(`no flow "${flow}" — flows: ${spec.flows.map(f => f.key).join(", ")}`);
+      const blocks = toMermaid(spec, { flow, mode });
+      blocks.filter(b => b.hidden.length).forEach(b => console.error(`spec.js: flow "${b.key}"${b.mode ? " in " + b.mode : ""}: step${b.hidden.length > 1 ? "s" : ""} ${b.hidden.join(", ")} not shown (a component is hidden in this mode)`));
+      const drawn = blocks.filter(b => b.code);
+      if(!drawn.length) throw new Error("nothing to draw: every step is hidden in this mode");
+      if(flags.has("--raw")){ process.stdout.write(drawn.map(b => b.code).join("\n\n") + "\n"); return 0; }
+      const lv = parseInt(opt("level"), 10);
+      if(opt("level") !== undefined && !(lv >= 1 && lv <= 6)) throw new Error("--level must be 1–6");
+      const h = "#".repeat(lv || 3);
+      process.stdout.write(drawn.map(b => `${h} ${collapse(b.name)}${b.mode ? " (" + collapse(b.mode) + ")" : ""}\n\n${b.note ? collapse(b.note) + "\n\n" : ""}${b.hidden.length ? `_Step${b.hidden.length > 1 ? "s" : ""} ${b.hidden.join(", ")} not shown: a component is hidden in this mode._\n\n` : ""}\`\`\`mermaid\n${b.code}\n\`\`\`\n`).join("\n"));
+      return 0;
+    }
     console.error(usage);
     return cmd === "diff" ? 2 : 1;
   }catch(e){
@@ -836,4 +997,4 @@ function main(argv){
 }
 
 if(require.main === module) process.exitCode = main(process.argv.slice(2));
-module.exports = { parseHtml, buildSpec, lint, diffSpecs, parseData, maskScript, findDecl, main };
+module.exports = { parseHtml, buildSpec, lint, diffSpecs, parseData, maskScript, findDecl, toMermaid, toDrawio, main };
