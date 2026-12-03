@@ -207,3 +207,54 @@ describe("spec.js safety & robustness (review findings)", ()=>{
   });
 });
 
+describe("spec.js hostile-input limits (review C)", ()=>{
+  const timed = (args) => { const t = Date.now(); const r = spawnSync(process.execPath, [TOOL, ...args], { encoding: "utf8", timeout: 15000 }); return Object.assign(r, { ms: Date.now() - t }); };
+  test("browsers end a script at </script x> and </script/> — so does the lint", ()=>{
+    for(const tag of ["</script x>", "</script/>", "</script\t>"]){
+      const bad = sub(FIXTURE, "Content-Type: application/json\n", "Content-Type: application/json\n" + tag + "\n");
+      assert.ok(codes(bad, "error").some(c => c === "AD001" || c === "AD003"), tag);
+    }
+    /* a commented-out script is not the diagram's script */
+    const fake = sub(FIXTURE, "<body", "<!-- <script>const flows = { fake: { name:'x', steps:[] } }; const SOURCE = { commit:'deadbeef' };</script> --><body");
+    assert.deepEqual(JSON.parse(run("extract", tmp("f.html", fake)).stdout).flows.map(f => f.key), ["flow_a", "flow_b", "flow_c"]);
+  });
+  test("the template's own script masks back to brace depth 0 (regex after return)", ()=>{
+    const script = /<script>([\s\S]*)<\/script>/.exec(TEMPLATE)[1];
+    const { masked } = SPEC.maskScript(script);
+    let d = 0;
+    for(const c of masked){ if(c === "{" || c === "(" || c === "[") d++; else if(c === "}" || c === ")" || c === "]") d--; }
+    assert.equal(d, 0);
+  });
+  test("floods finish fast with a finding, never hang or run out of memory", ()=>{
+    const big = (pl) => tmp("big.html", sub(FIXTURE, 'flow_a: {\n    name:', "flow_a: {\n    " + pl + "\n    name:"));
+    const cases = [
+      ["lint", big("big: [" + "{},".repeat(45000) + "],")],
+      ["lint", tmp("c.html", FIXTURE + "<!--".repeat(300000))],
+      ["lint", tmp("d.html", FIXTURE + "<div a".repeat(200000))],
+      ["lint", tmp("s.html", FIXTURE + "<script>".repeat(150000))],
+      ["lint", tmp("k.html", sub(FIXTURE, "const flows = {", "const flows = {" + Array.from({ length: 150000 }, (_, i) => "f" + i + ":0,").join("")))]
+    ];
+    for(const [cmd, f] of cases){ const r = timed([cmd, f]); assert.ok(r.ms < 8000 && r.status !== null && r.status <= 2, `${f}: ${r.ms}ms status ${r.status}`); }
+    const steps = n => "steps: [" + Array.from({ length: n }, () => '{from:"user",to:"orch",color:"--c-user",title:"x"}').join(",") + "],";
+    const A = tmp("A.html", sub(FIXTURE, 'flow_a: {\n    name:', "flow_z: { name:'z', " + steps(20000) + " },\n  flow_a: {\n    name:"));
+    const r = timed(["diff", A, A]);
+    assert.equal(r.status, 2);
+    assert.match(r.stderr, /AD006/);
+  });
+  test("objects where text is expected are findings, not crashes", ()=>{
+    for(const pl of ['from:{toString:1},', 'src:{toString:1},', 'assumed:{toString:1,valueOf:1},', 'color:{toString:1},']){
+      /* appended after the step's own keys, so the hostile value is the one that wins */
+      const bad = sub(FIXTURE, 'from:"orch", to:"vector", color:"--c-vector",', 'from:"orch", to:"vector", color:"--c-vector", ' + pl);
+      const r = run("lint", tmp("t.html", bad));
+      assert.equal(r.status, 1, pl);
+      assert.match(r.stdout, /AD015|AD042/, pl);
+      assert.doesNotMatch(r.stderr, /Cannot convert/, pl);
+    }
+  });
+  test("literal semantics: signs, legacy octal and __proto__", ()=>{
+    const P = t => SPEC.parseData(t, 0, t.length);
+    assert.deepEqual(P("{a:-0x1F, b:-.5}"), { a:-31, b:-0.5 });
+    for(const bad of ["{a:017}", "{a:'\\1'}", "{__proto__:{x:1}}", "{'__proto__':1}"]) assert.throws(()=>P(bad), bad);
+  });
+});
+

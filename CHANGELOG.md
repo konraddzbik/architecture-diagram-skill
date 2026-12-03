@@ -52,7 +52,18 @@ Diagrams made with 1.5.0 keep working.
     a call, a getter or a regex, is reported as `AD005` with its line.
     Declarations are found only at the top level of the script, never inside
     a payload string.
+  - It reads the page the way the browser's tokenizer does. Comments are
+    skipped, and a script ends at any `</script` followed by whitespace, `/`
+    or `>`. It works in linear time.
+  - It refuses hostile or broken inputs instead of grinding on them:
+    5 MB, 200 flows, 1,000 steps per flow, 500 nodes and 500 findings
+    (`AD006`/`AD007`).
+  - Objects where text is expected become findings, not crashes.
   - `extract` prints the diagram as normalized, deterministic JSON.
+  - Three review rounds (agent UX, correctness/security, adversarial parser
+    review) found 35 issues, and all are fixed with regression tests. The
+    most serious: an early `vm`-based draft could run code from a crafted
+    file. It never shipped; the plain-data parser replaced it.
   - `diff` compares two versions (HTML or JSON) and prints the architectural
     changes as Markdown for a PR: components, modes, source commit, and steps
     per flow. Added parts show their evidence or *(assumed: why)*.
@@ -88,7 +99,7 @@ Diagrams made with 1.5.0 keep working.
   known limits.
 
 ### Tests
-- `tests/spec.test.js` (22 tests, Node only) covers the rule codes, exit
+- `tests/spec.test.js` (27 tests, Node only) covers the rule codes, exit
   codes, deterministic `extract`, and `diff`.
 - `tests/ui.test.js` has 8 new headless tests:
   - hash restore, rewrite and fallback; a clean URL on resize;

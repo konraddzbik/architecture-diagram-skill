@@ -24,10 +24,11 @@ Every finding carries a rule code, a fix hint, and where it applies (the node id
 | Code | Severity | What it catches |
 |---|---|---|
 | `AD001`–`AD005` | error | The script can't run: no/unclosed `flows` object, `${…}` in a backtick string (with its line), a raw `</script>` cutting the script short, a raw `<!--`, a syntax error in `flows`, `state` or `SOURCE` |
+| `AD006`, `AD007` | error | Past the hard limits (5 MB file, 200 flows, 1,000 steps per flow, 500 nodes) / more than 500 findings — refused instead of processed slowly |
 | `AD010` | error | A step's `from`/`to` is not a node id |
 | `AD011`, `AD012` | error | Missing/duplicate node id; missing role or a role without a color rule |
 | `AD014` | error / warning | Tab without a flow / flow without a tab, duplicate tabs |
-| `AD015` | error | Flow without steps; step without `title`/`color`, undefined color variable, unsupported `parallel` |
+| `AD015` | error | Flow without steps; step that isn't an object; step without `title`/`color`, undefined color variable, a text field that isn't text, unsupported `parallel` |
 | `AD016`–`AD019` | warning | Per-mode keys or `data-*-<mode>` that match no mode, unknown `data-modes`/`onlyMode`, a step that can never play, bad `state.mode`/`state.flow` |
 | `AD020` | error | Leftover `{{PLACEHOLDER}}` |
 | `AD030` | warning | More than 12 nodes visible at once |
@@ -40,7 +41,7 @@ Every finding carries a rule code, a fix hint, and where it applies (the node id
 | `AD045` | info | Something is `assumed` without a reason — write `assumed:"why"` so the Assumptions list can say why |
 | `AD050` | info | Not grounded — fine for a design, wrong if you read a real repo |
 
-The tool never executes anything from the file: it reads the `flows` / `state` / `SOURCE` objects with a strict parser for plain data (strings, numbers, `true`/`false`/`null`, arrays, objects, `+` between strings, comments). A variable, function call, getter or regex in them is reported as `AD005` — keep these objects plain data. That makes it safe to run on diagrams from repos you don't trust.
+The tool never executes anything from the file: it reads the `flows` / `state` / `SOURCE` objects with a strict parser for plain data (strings, numbers, `true`/`false`/`null`, arrays, objects, `+` between strings, comments). A variable, function call, getter or regex in them is reported as `AD005` — keep these objects plain data. That makes it safe to run on diagrams from repos you don't trust: it reads the page the way a browser tokenizes it (comments skipped, a script ends at any `</script` + whitespace, `/` or `>`), works in linear time, and refuses inputs past its hard limits (`AD006`) instead of slowing down.
 
 ### Diffing two versions
 

@@ -49,7 +49,15 @@ function innerOf(html, from, tag){
   while((m = re.exec(html))){ d += m[1] ? -1 : 1; if(d === 0) return html.slice(from, m.index); }
   return html.slice(from);
 }
-const lineAt = (text, idx) => text.slice(0, idx).split("\n").length;
+/* Hard limits: real diagrams are ~100–300 KB with ≤ 12 nodes and ≤ 6 flows; anything far
+   past these is hostile or broken and is refused instead of being processed slowly. */
+const LIMITS = { bytes: 5 * 1024 * 1024, flows: 200, stepsPerFlow: 1000, nodes: 500, diffCells: 1e6, findings: 500 };
+/* line number of an offset: newline table built once, binary search per lookup */
+function lineIndex(text){
+  const nl = [];
+  for(let k = text.indexOf("\n"); k >= 0; k = text.indexOf("\n", k + 1)) nl.push(k);
+  return idx => { let lo = 0, hi = nl.length; while(lo < hi){ const mid = (lo + hi) >> 1; if(nl[mid] < idx) lo = mid + 1; else hi = mid; } return lo + 1; };
+}
 
 /* Evidence refs: repo-relative "path", "path:12" or "path:12-40"; several separated by ";" (attribute) or an array (step). */
 const REF_RE = /^([^\s:;#?]+)(?::(\d+)(?:-(\d+))?)?$/;
@@ -88,7 +96,8 @@ function maskScript(src){
   const out = src.split("");
   const interps = [];
   const blank = (from, to) => { for(let k = from; k < to && k < out.length; k++) if(out[k] !== "\n" && out[k] !== "\r") out[k] = " "; };
-  let i = 0, prev = "";              /* prev = last significant code char (for regex detection) */
+  let i = 0, prev = "", word = "";   /* prev = last significant code char, word = last identifier (regex detection) */
+  const REGEX_AFTER = new Set(["return", "typeof", "case", "do", "else", "in", "of", "new", "delete", "void", "throw", "instanceof", "yield", "await"]);
   const skipStr = (q) => {           /* at opening quote → index after closing quote (or end) */
     let j = i + 1;
     while(j < src.length && src[j] !== q && src[j] !== "\n"){ j += src[j] === "\\" ? (src[j+1] === "\r" && src[j+2] === "\n" ? 3 : 2) : 1; }
@@ -121,7 +130,7 @@ function maskScript(src){
     if(c === "/" && n === "*"){ let e = src.indexOf("*/", i + 2); e = e < 0 ? src.length : e + 2; blank(i, e); i = e; continue; }
     if(c === '"' || c === "'"){ const e = skipStr(c); blank(i, e); i = e; prev = "a"; continue; }
     if(c === "`"){ const e = skipTpl(i + 1); blank(i, e); i = e; prev = "a"; continue; }
-    if(c === "/" && (prev === "" || "(,=:[!&|?{};+-*%<>~^".includes(prev))){   /* regex literal */
+    if(c === "/" && (prev === "" || "(,=:[!&|?{};+-*%<>~^".includes(prev) || (prev === "a" && REGEX_AFTER.has(word)))){   /* regex literal */
       let j = i + 1, cls = false;
       while(j < src.length && src[j] !== "\n"){
         if(src[j] === "\\"){ j += 2; continue; }
@@ -133,7 +142,11 @@ function maskScript(src){
       while(j < src.length && /[a-z]/i.test(src[j])) j++;
       blank(i, j); i = j; prev = "a"; continue;
     }
-    if(!/\s/.test(c)) prev = /[\w$)\]]/.test(c) ? "a" : c;
+    if(/[\w$]/.test(c)){
+      let j = i; while(j < src.length && /[\w$]/.test(src[j])) j++;
+      word = src.slice(i, j); prev = "a"; i = j; continue;
+    }
+    if(!/\s/.test(c)){ prev = /[)\]]/.test(c) ? "a" : c; word = ""; }
     i++;
   }
   return { masked: out.join(""), interps };
@@ -143,10 +156,9 @@ function maskScript(src){
    comment or function): { start, end } of the object literal, or null. */
 function findDecl(masked, name){
   const re = new RegExp("\\b(?:const|let|var)\\s+" + name + "\\s*=\\s*\\{", "g");
-  let m;
+  let m, depth = 0, at = 0;
   while((m = re.exec(masked))){
-    let depth = 0;
-    for(let k = 0; k < m.index; k++){ const c = masked[k]; if(c === "{" || c === "(" || c === "[") depth++; else if(c === "}" || c === ")" || c === "]") depth--; }
+    for(; at < m.index; at++){ const c = masked[at]; if(c === "{" || c === "(" || c === "[") depth++; else if(c === "}" || c === ")" || c === "]") depth--; }
     if(depth !== 0) continue;
     const start = m.index + m[0].length - 1;
     let d = 0;
@@ -184,7 +196,7 @@ function parseData(src, from, to, onInterp){
       if(src[i+2] === "{"){ const e = src.indexOf("}", i + 3); const h = src.slice(i + 3, e); if(e < 0 || !/^[0-9a-f]{1,6}$/i.test(h) || parseInt(h, 16) > 0x10ffff) fail("bad \\u{} escape"); i = e + 1; return String.fromCodePoint(parseInt(h, 16)); }
       const h = src.slice(i + 2, i + 6); if(!/^[0-9a-f]{4}$/i.test(h)) fail("bad \\u escape"); i += 6; return String.fromCharCode(parseInt(h, 16));
     }
-    if(c === "0" && /[0-9]/.test(src[i+2] || "")) fail("octal escapes are not allowed");
+    if(/[1-9]/.test(c) || (c === "0" && /[0-9]/.test(src[i+2] || ""))) fail("octal escapes are not allowed");
     i += 2;
     return Object.prototype.hasOwnProperty.call(ESC, c) ? ESC[c] : c;
   };
@@ -212,10 +224,15 @@ function parseData(src, from, to, onInterp){
     return out;
   };
   const num = () => {
-    const m = /^-?(?:0[xX][0-9a-fA-F]+|(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)/.exec(src.slice(i, Math.min(to, i + 64)));
+    const neg = src[i] === "-";
+    if(neg) i++;
+    const m = /^(?:0[xX][0-9a-fA-F]+|(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)/.exec(src.slice(i, Math.min(to, i + 64)));
     if(!m) fail("unexpected token");
+    if(/^0\d/.test(m[0])) fail("numbers with a leading zero are legacy octal — write them as strings");
+    if(/[\w$]/.test(src[i + m[0].length] || "")) fail("unsupported number syntax");
     i += m[0].length;
-    return Number(m[0]);
+    const n = Number(m[0]);
+    return neg ? -n : n;
   };
   const ident = () => { const m = /^[A-Za-z_$][\w$]*/.exec(src.slice(i, Math.min(to, i + 256))); return m ? m[0] : null; };
   const atom = () => {
@@ -259,6 +276,7 @@ function parseData(src, from, to, onInterp){
       }
       ws();
       if(src[i] !== ":") fail(`"${key}" needs a ":" value (getters, methods and shorthand are not plain data)`);
+      if(key === "__proto__") fail('"__proto__" is not allowed as a key');
       i++;
       o[key] = value();
       ws();
@@ -288,33 +306,109 @@ function parseData(src, from, to, onInterp){
 }
 
 /* ─── parse a generated HTML file ───────────────────────────────────── */
+/* One linear pass that splits a page the way the HTML tokenizer does: comments are
+   skipped, <script>/<style> are raw text that ends at the first "</script" / "</style"
+   followed by whitespace, "/" or ">" (so "</script x>" ends it too). */
+function splitHtml(html){
+  const lower = html.toLowerCase();
+  const scripts = [], styles = [], parts = [];
+  let i = 0;
+  const endTag = (name, from) => {
+    for(let k = lower.indexOf("</" + name, from); k >= 0; k = lower.indexOf("</" + name, k + 2)){
+      const c = lower[k + name.length + 2];
+      if(c === undefined || /[\s\/>]/.test(c)){ const gt = lower.indexOf(">", k); return { at: k, end: gt < 0 ? html.length : gt + 1 }; }
+    }
+    return null;
+  };
+  while(i < html.length){
+    const lt = html.indexOf("<", i);
+    if(lt < 0){ parts.push(html.slice(i)); break; }
+    parts.push(html.slice(i, lt));
+    if(html.startsWith("<!--", lt)){ const e = html.indexOf("-->", lt + 4); i = e < 0 ? html.length : e + 3; continue; }
+    const m = /^<(script|style)(?=[\s\/>])/i.exec(html.slice(lt, lt + 8));
+    if(m){
+      const name = m[1].toLowerCase(), gt = html.indexOf(">", lt);
+      if(gt < 0){ i = html.length; break; }
+      const e = endTag(name, gt + 1);
+      const rec = { attrs: attrs(html.slice(lt + 1 + name.length, gt)), text: html.slice(gt + 1, e ? e.at : html.length), offset: gt + 1 };
+      (name === "script" ? scripts : styles).push(rec);
+      i = e ? e.end : html.length;
+      continue;
+    }
+    parts.push("<");
+    i = lt + 1;
+  }
+  return { scripts, styleText: styles.map(x => x.text).join("\n"), markup: parts.join("") };
+}
+
+/* Data fields the tool turns into text must be strings (numbers allowed); anything else
+   is reported and replaced, so later code never coerces a hostile object. */
+function checkTypes(out){
+  const isStr = v => typeof v === "string" || typeof v === "number";
+  const fix = (o, key, where, opt) => {
+    const v = o[key];
+    if(v === undefined || isStr(v) || (opt === "bool" && typeof v === "boolean")) return;
+    out.add("error", "AD015", `${where}: "${key}" must be a string`, "write it as text");
+    o[key] = opt === "bool" ? true : JSON.stringify(v);
+  };
+  const refs = (o, where) => {
+    const v = o.src;
+    if(v === undefined || isStr(v) || (Array.isArray(v) && v.every(isStr))) return;
+    out.add("error", "AD042", `${where}: "src" must be a string or an array of strings`, "e.g. src:\"api/app.py:10-20\"");
+    delete o.src;
+  };
+  const f = out.flows;
+  if(f && typeof f === "object" && !Array.isArray(f)){
+    const keys = Object.keys(f);
+    if(keys.length > LIMITS.flows){ out.add("error", "AD006", `${keys.length} flows (limit ${LIMITS.flows})`, "split the diagram"); out.flows = null; out.broken.push("flows"); return; }
+    for(const k of keys){
+      const fl = f[k];
+      if(!fl || typeof fl !== "object" || Array.isArray(fl)) continue;
+      ["name", "note", "onlyMode", "onlineNote"].forEach(key => fix(fl, key, `flow "${k}"`));
+      if(!Array.isArray(fl.steps)) continue;
+      if(fl.steps.length > LIMITS.stepsPerFlow){ out.add("error", "AD006", `flow "${k}" has ${fl.steps.length} steps (limit ${LIMITS.stepsPerFlow})`, "split the flow"); out.flows = null; out.broken.push("flows"); return; }
+      fl.steps.forEach((st, i) => {
+        if(!st || typeof st !== "object" || Array.isArray(st)) return;
+        const at = `flow "${k}" step ${i + 1}`;
+        ["from", "to", "title", "route", "color"].forEach(key => fix(st, key, at));
+        fix(st, "assumed", at, "bool");
+        refs(st, at);
+      });
+    }
+  } else if(f !== null){ out.add("error", "AD005", "`flows` must be an object of flows", "flows = { key: { name, steps: [ … ] } }"); out.flows = null; out.broken.push("flows"); }
+  [["state", ["mode", "flow"]], ["source", ["repo", "commit", "link"]]].forEach(([name, keys]) => {
+    const o = out[name];
+    if(o && typeof o === "object") keys.forEach(key => fix(o, key, name === "source" ? "SOURCE" : "state"));
+  });
+}
+
 function parseHtml(html){
   const findings = [];
-  const add = (severity, code, message, hint, where) => findings.push(clean({ code, severity, message, where, hint }));
+  const add = (severity, code, message, hint, where) => {
+    if(findings.length < LIMITS.findings) findings.push(clean({ code, severity, message, where, hint }));
+    else if(findings.length === LIMITS.findings) findings.push({ code: "AD007", severity: "error", message: `more than ${LIMITS.findings} findings — output truncated`, hint: "fix the first ones and run lint again" });
+  };
 
-  /* scripts: the HTML parser ends a script at the first "</script" — so do we */
-  const scripts = [];
-  const sre = /<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi;
-  let m;
-  while((m = sre.exec(html))) scripts.push({ attrs: attrs(m[1]), text: m[2], offset: m.index + m[0].indexOf(">") + 1 });
+  const { scripts, styleText, markup: markupAll } = splitHtml(html);
   const main = scripts.find(s => /\b(?:const|let|var)\s+flows\s*=/.test(s.text));
-
-  /* markup without scripts, styles and comments */
-  const styleText = Array.from(html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi)).map(x=>x[1]).join("\n");
-  const markup = html.replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, "").replace(/<style\b[^>]*>[\s\S]*?<\/style\s*>/gi, "").replace(/<!--[\s\S]*?-->/g, "");
+  /* Tag regexes below use [^>]*; text after the last ">" can't hold a complete tag, and
+     dropping it keeps an unclosed "<div …" flood from making those scans quadratic. */
+  const cut = markupAll.lastIndexOf(">") + 1;
+  const markup = markupAll.slice(0, cut);
+  const tailText = markupAll.slice(cut);
 
   if(/\(function boot\(\)|\bfunction applyStep\(|\bconst flows\s*=/.test(markup))
     add("error", "AD003", "the diagram script is cut short — its code shows up as page text", "a raw </script> inside a string ends the script early; write <\\/script>");
 
   const titleM = /<title>([\s\S]*?)<\/title>/i.exec(html);
-  const genM = /<meta\b[^>]*name="generator"[^>]*>/i.exec(html);
+  const genM = /<meta\b[^>]*name="generator"[^>]*>/i.exec(markup);
   const out = {
     title: titleM ? collapse(decode(titleM[1])) : "",
     generator: genM ? attrs(genM[0].slice(5, -1)).content : undefined,
     modes: [], tabs: [], nodes: [], flows: null, state: null, source: null, broken: [],
     cssVars: new Set(Array.from(styleText.matchAll(/(--[A-Za-z0-9_-]+)\s*:/g)).map(x=>x[1])),
     roleRules: new Set(Array.from(styleText.matchAll(/\.node\[data-role="([^"]+)"\]/g)).map(x=>x[1])),
-    markupText: textOf(markup.replace(/^[\s\S]*?<body\b[^>]*>/i, "")),
+    markupText: textOf(markup.replace(/^[\s\S]*?<body\b[^>]*>/i, "")) + " " + collapse(decode(tailText)),
     findings, add
   };
 
@@ -347,7 +441,7 @@ function parseHtml(html){
     const style = s.a.style || "";
     /* like the browser: the last declaration of a property wins */
     const pct = k => { let v; for(const r of style.matchAll(new RegExp("(?:^|;)\\s*" + k + "\\s*:\\s*([^;]*)", "gi"))) v = r[1].trim(); const m = /^(-?[\d.]+)%$/.exec(v || ""); return m ? parseFloat(m[1]) : undefined; };
-    out.nodes.push({ a: s.a, part, x: pct("left"), y: pct("top") });
+    if(out.nodes.length < LIMITS.nodes) out.nodes.push({ a: s.a, part, x: pct("left"), y: pct("top") });
   });
 
   /* script literals */
@@ -357,14 +451,19 @@ function parseHtml(html){
   }
   if(main.text.includes("<!" + "--"))
     add("error", "AD004", "the script contains a raw \"<!--\"", "write it as <\\!-- inside strings (followed by <script it swallows the page's script)");
-  const { masked, interps } = maskScript(main.text);
+  let masked, interps;
+  try{ ({ masked, interps } = maskScript(main.text)); }
+  catch(e){ add("error", "AD001", "the script is too deeply nested to read", "simplify the page script"); return out; }
   const lit = findDecl(masked, "flows");
   if(!lit || lit.end < 0){
     add("error", "AD001", lit ? "the `flows` object literal is not closed" : "no top-level `const flows = { … }` found", "check for an unescaped </script>, an unterminated string or a missing brace");
     return out;
   }
-  const where = pos => "line " + lineAt(html, main.offset + pos);
-  interps.filter(p => p > lit.start && p < lit.end).forEach(p => add("error", "AD002", "a backtick string contains `${…}`, which runs as JavaScript",
+  const lineOf = lineIndex(html);
+  const where = pos => "line " + lineOf(main.offset + pos);
+  const inFlows = interps.filter(p => p > lit.start && p < lit.end);
+  if(inFlows.length > 20) add("error", "AD002", `${inFlows.length} backtick strings contain \`\${…}\` (first 20 listed)`, "escape every one as \\${");
+  inFlows.slice(0, 20).forEach(p => add("error", "AD002", "a backtick string contains `${…}`, which runs as JavaScript",
     "escape it as \\${ (e.g. GitHub Actions \\${{ secrets.X }})", where(p)));
   for(const [name, key] of [["flows", "flows"], ["state", "state"], ["SOURCE", "source"]]){
     const l = name === "flows" ? lit : findDecl(masked, name);
@@ -378,16 +477,15 @@ function parseHtml(html){
                          : "fix it — the whole page script fails to run", e.at !== undefined ? where(e.at) : undefined);
     }
   }
+  checkTypes(out);
   return out;
 }
 
 /* ─── normalized spec (must equal window.archSpec() in the page) ────── */
 function buildSpec(p, full){
   const flowsObj = p.flows || {};
-  const order = p.tabs.filter(k => Object.prototype.hasOwnProperty.call(flowsObj, k) && flowsObj[k]);   /* = FLOW_ORDER in the page */
-  Object.keys(flowsObj).forEach(k => { if(!order.includes(k)) order.push(k); });
-  const uniq = [];
-  order.forEach(k => { if(!uniq.includes(k)) uniq.push(k); });
+  /* tab order (= FLOW_ORDER in the page), then any other keys; first occurrence wins */
+  const uniq = [...new Set(p.tabs.filter(k => Object.prototype.hasOwnProperty.call(flowsObj, k) && flowsObj[k]).concat(Object.keys(flowsObj)))];
   const src = p.source || {};
   return clean({
     spec: 1,
@@ -569,7 +667,20 @@ function lint(html){
 }
 
 /* ─── diff ──────────────────────────────────────────────────────────── */
-function lcs(a, b, eq){
+function lcs(a0, b0, eq){
+  /* common prefix/suffix first; the quadratic table only spans the changed middle, and is capped */
+  let p = 0;
+  while(p < a0.length && p < b0.length && eq(a0[p], b0[p])) p++;
+  let e = 0;
+  while(e < a0.length - p && e < b0.length - p && eq(a0[a0.length - 1 - e], b0[b0.length - 1 - e])) e++;
+  const a = a0.slice(p, a0.length - e), b = b0.slice(p, b0.length - e);
+  if((a.length + 1) * (b.length + 1) > LIMITS.diffCells) throw new Error(`a flow changed too much to diff step by step (${a.length} × ${b.length} steps)`);
+  const head = Array.from({ length: p }, (_, k) => ["=", k, k]);
+  const tail = Array.from({ length: e }, (_, k) => ["=", a0.length - e + k, b0.length - e + k]);
+  const mid = lcsCore(a, b, eq).map(([op, i, j]) => [op, i === null ? null : i + p, j === null ? null : j + p]);
+  return head.concat(mid, tail);
+}
+function lcsCore(a, b, eq){
   const n = a.length, m = b.length, t = Array.from({ length: n + 1 }, () => new Array(m + 1).fill(0));
   for(let i = n - 1; i >= 0; i--) for(let j = m - 1; j >= 0; j--) t[i][j] = eq(a[i], b[j]) ? t[i+1][j+1] + 1 : Math.max(t[i+1][j], t[i][j+1]);
   const out = [];
@@ -665,6 +776,8 @@ function diffSpecs(A, B, level){
 /* ─── CLI ───────────────────────────────────────────────────────────── */
 /* UTF-8 (with or without BOM) or UTF-16 with a BOM — what Windows PowerShell 5.1 `>` writes. */
 function readText(file){
+  const size = fs.statSync(file).size;
+  if(size > LIMITS.bytes) throw new Error(`${file} is ${(size / 1048576).toFixed(1)} MB — larger than any real diagram (limit ${LIMITS.bytes / 1048576} MB)`);
   const buf = fs.readFileSync(file);
   if(buf[0] === 0xff && buf[1] === 0xfe) return buf.slice(2).toString("utf16le");
   if(buf[0] === 0xfe && buf[1] === 0xff){ const b = Buffer.from(buf.slice(2)); b.swap16(); return b.toString("utf16le"); }
@@ -679,7 +792,7 @@ function loadSpec(file, full){
     return s;
   }
   const p = parseHtml(text);
-  const fatal = p.findings.find(f => f.severity === "error" && /^AD00[1-5]$/.test(f.code));
+  const fatal = p.findings.find(f => f.severity === "error" && /^AD00[1-6]$/.test(f.code));
   if(fatal) throw new Error(`${file}: ${fatal.code} ${fatal.message}${fatal.where ? " (" + fatal.where + ")" : ""}`);
   if(!p.nodes.length && !p.flows) throw new Error(`${file} is not an architecture diagram (no .node elements and no flows)`);
   return buildSpec(p, full);
