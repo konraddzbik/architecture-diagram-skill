@@ -35,6 +35,9 @@ Each generated diagram includes:
 - **Player controls** — play/pause/step, keyboard shortcuts, visual progress bar, screen-reader announcements
 - **Dark/light theme toggle** — follows your OS preference, switch with one click or press `T` (saved in localStorage)
 - **Fullscreen mode** — press `F` to expand the canvas for presentations with the controls, flow tabs and step panel still at hand (below ~1140px wide the panel gives way to a one-line step summary); `Escape` to exit
+- **Grounded in your code** — when drawn from a repo, every component and step cites its `file:lines` at a pinned commit (clickable in the side panel); anything the agent only inferred is drawn dashed and labelled *assumed*, never passed off as fact
+- **Shareable views** — the URL tracks flow, mode and step (`#flow=checkout&mode=prod&step=3`), so you can link a reviewer straight to one step
+- **Lint, extract & diff without a browser** — `references/spec.js lint` checks a diagram (rule codes + fix hints, so the agent fixes its own output), `extract` prints it as deterministic JSON, `diff` shows what changed in the architecture between two versions as Markdown for a PR
 - **Self-linting** — the page warns in the console about unknown node ids, flows without tabs, and leftover placeholders; `references/screenshot.js` prints the same list and exits non-zero on JavaScript errors (`1`) or lint warnings (`2`)
 
 No build step. No dependencies. One HTML file you can email, host, or open locally.
@@ -289,7 +292,8 @@ architecture-diagram-skill/
 │       └── references/
 │           ├── flow-design-patterns.md   # Layout heuristics, naming, sequencing
 │           ├── component-library.md      # Copy-paste node snippets
-│           ├── validation.md             # How to check a generated diagram (static check, screenshots, console)
+│           ├── validation.md             # How to check a generated diagram (lint codes, diff, screenshots, console)
+│           ├── spec.js                   # Zero-dependency lint / extract / diff for generated diagrams
 │           └── screenshot.js             # Optional puppeteer-based layout spot-check (prints lint warnings)
 ├── CHANGELOG.md
 ├── README.md
@@ -320,9 +324,20 @@ Dark theme:
 
 ---
 
+## Keeping a diagram up to date
+
+A diagram is only useful while it matches the code. Keep `architecture.html` and `architecture.md` in the repo next to the code (e.g. `docs/`), and refresh them when the architecture changes:
+
+> Update docs/architecture.html to match the current code. Keep the existing node ids, flow keys and layout, cite evidence at the current commit, mark anything you can't verify as assumed, and add the architecture diff to architecture.md.
+
+The skill reads the old file first, so the same system comes out the same way and the review shows only real changes. `spec.js diff` turns two versions into a Markdown summary (components added/removed/changed, steps per flow), ready for the PR description. `references/validation.md` has a two-line CI step that lints the diagram and posts that diff to the job summary.
+
+---
+
 ## Known limits
 
 - The diagram is a **single HTML file** — no live data, no real backend. It's a didactic tool, not a monitoring dashboard.
+- Flows are **linear**: no branching (if/else) or parallel steps yet — fork a flow ("cache hit" / "cache miss") or describe the parallelism in the step text.
 - Designed for **≤ 12 nodes per diagram**. Beyond that, wire crossings get hard to avoid even with careful layout.
 - The skill produces **two artifacts** by default (`.html` and `.md`). If you only want the HTML, say so explicitly.
 - **Works offline.** The only network call is to Google Fonts, loaded non-blocking with a system-font fallback — the diagram renders and is fully interactive with no connection. Delete the three font `<link>` tags at the top of the file for a 100% self-contained, air-gapped artifact.

@@ -1,0 +1,119 @@
+#!/usr/bin/env node
+/* Static spec tool (skills/architecture-diagram/references/spec.js): lint rule
+   codes, deterministic extract, diff. Node only — no browser needed.
+   Run: node --test "tests/*.test.js" */
+"use strict";
+const { test, describe } = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { execFileSync, spawnSync } = require("node:child_process");
+const { buildFixture, buildGrounded, sub } = require("./fixture.js");
+const SPEC = require("../skills/architecture-diagram/references/spec.js");
+
+const ROOT = path.resolve(__dirname, "..");
+const TOOL = path.join(ROOT, "skills/architecture-diagram/references/spec.js");
+const TEMPLATE = fs.readFileSync(path.join(ROOT, "skills/architecture-diagram/assets/template.html"), "utf8");
+const FIXTURE = buildFixture(TEMPLATE);
+const GROUNDED = buildGrounded(FIXTURE);
+const codes = (html, sev) => SPEC.lint(html).filter(f => !sev || f.severity === sev).map(f => f.code);
+
+function tmp(name, text){
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "arch-spec-"));
+  const f = path.join(dir, name);
+  fs.writeFileSync(f, text);
+  return f;
+}
+const run = (...args) => spawnSync(process.execPath, [TOOL, ...args], { encoding: "utf8" });
+
+describe("spec.js lint", ()=>{
+  test("raw template: only placeholder errors", ()=>{
+    assert.deepEqual([...new Set(codes(TEMPLATE, "error"))], ["AD020"]);
+    assert.deepEqual(codes(TEMPLATE, "warning"), []);
+  });
+  test("filled fixture is clean (info only), grounded fixture too", ()=>{
+    assert.deepEqual(codes(FIXTURE).filter(c => c !== "AD050"), []);
+    assert.deepEqual(codes(GROUNDED), []);
+  });
+  test("an unescaped ${…} in a backtick payload is AD002 with a line number", ()=>{
+    const bad = sub(FIXTURE, "Bearer \\${{", "Bearer ${{");
+    const f = SPEC.lint(bad).find(x => x.code === "AD002");
+    assert.ok(f && /^line \d+$/.test(f.where), JSON.stringify(f));
+  });
+  test("a raw </script> in a payload is AD003 (script cut short)", ()=>{
+    const bad = sub(FIXTURE, "Content-Type: application/json\n", "Content-Type: application/json\n</script>\n");
+    assert.ok(codes(bad, "error").includes("AD003") || codes(bad, "error").includes("AD001"));
+  });
+  test("unknown node id, bad color, mode-key mismatch, overlap", ()=>{
+    let bad = sub(FIXTURE, 'from:"orch", to:"llm"', 'from:"orch", to:"lmm"');
+    bad = sub(bad, 'color:"--c-ext"', 'color:"--c-nope"');
+    bad = sub(bad, "payloadDev:\n`POST /endpoint\n", "payloadStaging:\n`POST /endpoint\n");
+    bad = sub(bad, 'style="left: 52%; top: 70%;"', 'style="left: 40%; top: 38%;"');
+    const c = codes(bad);
+    for(const code of ["AD010", "AD015", "AD016", "AD032"]) assert.ok(c.includes(code), code + " missing in " + c);
+  });
+  test("parallel steps are reported as unsupported", ()=>{
+    const bad = sub(FIXTURE, '{\n        from:"orch", to:"vector"', '{ parallel:[] },\n      {\n        from:"orch", to:"vector"');
+    assert.ok(codes(bad, "error").includes("AD015"));
+  });
+  test("grounded: uncited node / step and malformed ref", ()=>{
+    let bad = sub(GROUNDED, ' data-src="services/llm/main.py:1-40"', "");
+    bad = sub(bad, 'src:"app/flows.py:10-15", ', "");
+    bad = sub(bad, 'src:"app/flows.py:20-25"', 'src:"app/flows.py line 20"');
+    const c = codes(bad);
+    for(const code of ["AD040", "AD041", "AD042"]) assert.ok(c.includes(code), code + " missing in " + c);
+  });
+  test("wire crossing within a flow is AD031", ()=>{
+    /* swap embed (top) and vector (bottom) columns so orch→vector crosses user→embed… build an X */
+    let x = sub(FIXTURE, 'data-id="user" style="left: 2%; top: 38%;"', 'data-id="user" style="left: 2%; top: 8%;"');
+    x = sub(x, 'data-id="vector" style="left: 52%; top: 70%;"', 'data-id="vector" style="left: 52%; top: 8%;"');
+    x = sub(x, 'data-id="orch" style="left: 26%; top: 38%;"', 'data-id="orch" style="left: 52%; top: 70%;"');
+    x = sub(x, 'data-id="embed" style="left: 52%; top: 8%;"', 'data-id="embed" style="left: 2%; top: 70%;"');
+    /* flow_a: user→orch (2,8)→(52,70) and orch→vector — add embed→vector in flow_a to cross user→orch */
+    x = sub(x, '{\n        from:"orch", to:"vector"', '{ from:"embed", to:"vector", color:"--c-embed", title:"Cross" },\n      {\n        from:"orch", to:"vector"');
+    assert.ok(codes(x).includes("AD031"), String(codes(x)));
+  });
+  test("CLI exit codes: 0 clean, 2 warnings, 1 errors; --json parses", ()=>{
+    assert.equal(run("lint", tmp("ok.html", GROUNDED)).status, 0);
+    const warn = sub(GROUNDED, ' data-src="services/llm/main.py:1-40"', "");
+    assert.equal(run("lint", tmp("w.html", warn)).status, 2);
+    assert.equal(run("lint", tmp("e.html", TEMPLATE)).status, 1);
+    const j = JSON.parse(run("lint", tmp("e2.html", TEMPLATE), "--json").stdout);
+    assert.ok(j.errors > 0 && Array.isArray(j.findings) && j.findings[0].code);
+  });
+});
+
+describe("spec.js extract / diff", ()=>{
+  test("extract is deterministic and carries evidence", ()=>{
+    const f = tmp("g.html", GROUNDED);
+    const a = execFileSync(process.execPath, [TOOL, "extract", f], { encoding: "utf8" });
+    const b = execFileSync(process.execPath, [TOOL, "extract", f], { encoding: "utf8" });
+    assert.equal(a, b);
+    const s = JSON.parse(a);
+    assert.equal(s.spec, 1);
+    assert.deepEqual(s.source, { repo: "https://github.com/acme/shop", commit: "3f2c1ab9d0e4" });
+    assert.deepEqual(s.modes.map(m => m.key), ["dev", "prod"]);
+    assert.deepEqual(s.nodes.find(n => n.id === "orch").src, ["services/orch/main.py:1-40"]);
+    assert.equal(s.nodes.find(n => n.id === "seed").assumed, "not found in the repo");
+    assert.deepEqual(s.flows.map(x => x.key), ["flow_a", "flow_b", "flow_c"]);
+    assert.equal(s.flows[0].steps[2].assumed, "inferred from the README");
+  });
+  test("diff: identical → no changes; edits → components and steps listed", ()=>{
+    const A = tmp("a.html", GROUNDED);
+    assert.match(run("diff", A, A).stdout, /No architectural changes/);
+    assert.equal(run("diff", A, A, "--exit-code").status, 0);
+    let next = sub(GROUNDED, '<div class="label">Seeder</div>', '<div class="label">Catalog seeder</div>');
+    next = sub(next, '{\n        src:"app/flows.py:40-45", from:"orch", to:"user"', '{ from:"orch", to:"embed", color:"--c-orch", title:"Price it" },\n      {\n        src:"app/flows.py:40-45", from:"orch", to:"user"');
+    const B = tmp("b.html", next);
+    const r = run("diff", A, B, "--exit-code");
+    assert.equal(r.status, 1);
+    assert.match(r.stdout, /`seed`: label `Seeder` → `Catalog seeder`/);
+    assert.match(r.stdout, /\+ 4\. orch → embed: Price it/);
+  });
+  test("diff accepts an extracted JSON spec on either side", ()=>{
+    const A = tmp("a.html", GROUNDED);
+    const J = tmp("a.json", execFileSync(process.execPath, [TOOL, "extract", A], { encoding: "utf8" }));
+    assert.match(run("diff", J, A).stdout, /No architectural changes/);
+  });
+});

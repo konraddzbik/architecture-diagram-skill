@@ -6,6 +6,7 @@
  *
  * Verifies:
  *   - version is consistent across plugin.json, SKILL.md frontmatter, CHANGELOG, template
+ *   - references/spec.js loads and lints the raw template with placeholder errors only
  *   - SKILL.md frontmatter: name is kebab-case, description length within limits
  *   - every examples/*.json spec: valid JSON, modes referenced by nodes/flows exist,
  *     roles are template roles, node ids are unique, every step_outline line is
@@ -183,6 +184,13 @@ const diffVars = (label, a, b) => {
 };
 diffVars(':root', cssBlockVars(tokens, ':root'), tplRoot);
 diffVars('body.light', cssBlockVars(tokens, 'body\\.light'), tplLight);
+
+// ── spec.js: the shipped lint must accept the raw template (placeholders only) ──
+try {
+  const spec = require(path.join(ROOT, 'skills/architecture-diagram/references/spec.js'));
+  const bad = spec.lint(template).filter(f => f.severity !== 'info' && f.code !== 'AD020');
+  bad.forEach(f => fail(`spec.js lint on template.html: ${f.code} ${f.message}`));
+} catch (e) { fail(`references/spec.js does not load: ${e.message}`); }
 
 // ── report ──────────────────────────────────────────────────────────────────
 if (problems.length) {
