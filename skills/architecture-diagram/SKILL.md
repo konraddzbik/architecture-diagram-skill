@@ -1,6 +1,6 @@
 ---
 name: architecture-diagram
-version: 1.5.0
+version: 1.6.0
 description: "Build interactive, click-through architecture diagrams for software systems — a self-contained single HTML file with animated step-by-step flows, mode toggles (dev/prod, offline/online, v1/v2), dark/light theme, and a side panel with payload details, plus a companion markdown description. Use when the user wants to visualize or design a system: architecture diagram, service map, data flow, RAG/agentic flow, microservices topology, integration diagram, CI/CD or data/ETL pipeline, multi-agent system, or onboarding diagram — or to design a new service's flows before building. Natural-language triggers: 'I'm building X, what should the flow look like', 'pokaż jak działa system', 'diagram architektury', 'wizualizacja systemu', 'klikany diagram'. Do NOT use for static diagrams that belong inline (Mermaid/PlantUML), slide decks, or printable/PDF handouts — this produces interactive HTML for browser consumption."
 license: MIT
 ---
@@ -61,6 +61,17 @@ Then ask ONLY the gaps that can't be reasonably defaulted. If the system, its ma
 
 Only for a vague request ("diagram our backend") ask briefly: what system, which main flows, any mode toggles (offline/online, dev/prod, v1/v2), who the audience is.
 
+**Grounding protocol — when the system exists in a repo you can read.** A diagram that shows one invented component loses the viewer's trust in all of it, so draw only what you can point at:
+
+1. Read the code before drawing: compose/k8s/IaC files for services and ports, route definitions for endpoints, the client calls between services for steps.
+2. Keep an evidence list as you go: each node → the file:lines where it is defined or configured; each step → the call site that makes the request.
+3. Nothing without evidence goes in silently. A component or call you only *infer* (from a README, a naming convention, an env var) gets `data-assumed="why"` / `assumed:"why"` — an assumed node renders dashed with an "assumed" label, an assumed step's wire stays dashed and its number gets a `?`, and the side panel shows the reason. Something you cannot find at all stays out, unless the user asked for it.
+4. Set `SOURCE.commit` (`git rev-parse --short HEAD`) and `SOURCE.repo` (the https URL of `git remote get-url origin` — convert `git@github.com:org/repo.git` to `https://github.com/org/repo`); cite `data-src="path:start-end"` on nodes and `src:"path:start-end"` on steps. Paths are **relative to the repo root** — not the absolute paths your file tools show. Line numbers must come from that commit: if the working tree has uncommitted changes, say so in `architecture.md` (links only resolve once the commit is pushed). The side panel then shows clickable evidence and the lint flags anything uncited.
+
+For a **design** (the system doesn't exist yet) or a description pasted into chat, leave `SOURCE.commit` empty and say in `architecture.md` that it is a proposal / based on the given doc.
+
+**Updating an existing diagram.** Read the old `architecture.html` first (`node <skill-dir>/references/spec.js extract architecture.html` prints its nodes and flows as JSON) and keep every `data-id`, flow key, tab order and node position that still applies — the same system must come out the same way, so a reviewer sees only real changes. After regenerating, run `spec.js diff --level=3` on the old and new file and put its output in `architecture.md` under "Changes" (and in the PR description).
+
 ### Step 2 — Plan the topology on paper first
 
 Before writing code, sketch on paper (literally in your head or a scratch file) WHICH services exist, WHERE they sit relative to each other, and WHICH flows connect WHICH nodes. **Avoid wire crossings** — this is the single biggest readability win. See `references/flow-design-patterns.md` for layout heuristics.
@@ -79,7 +90,8 @@ Copy `assets/template.html` to the working directory. It's a fully working drop-
 2. **`.modepick` buttons** — mode toggle labels (or remove the whole `.modepick` if single-mode; the panel badge and `O` key adapt). Three or more modes are fine — `O` cycles through them.
 3. **`.flowtabs`** — one `.flowtab` per scenario; `data-flow` must match a `flows` key. Tab order = keyboard digits `1`–`9`; nothing else to keep in sync.
 4. **`.node` divs** in `.stage` — one per service: `data-id`, `data-role`, `style="left/top"`, label, tech, port. Place them on the grid in `references/flow-design-patterns.md` (`left` 2/26/52/78%, `top` 8/38/70%, ≥ 24% apart in a row) — fixed 150px tiles overlap or clip otherwise.
-5. **The `flows` object in JS** — one entry per scenario, each with an ordered `steps[]` array. Set `state.mode` / `state.flow` to the keys you want shown first (an unknown key falls back to the first button and logs a warning).
+5. **The `flows` object in JS** — one entry per scenario, each with an ordered `steps[]` array. Keep it plain data (no variables, function calls or regexes — `spec.js` reads it without running it). Set `state.mode` / `state.flow` to the keys you want shown first (an unknown key falls back to the first button and logs a warning).
+6. **`SOURCE` + evidence** (grounded diagrams, see Step 1) — `SOURCE.repo`/`commit` below `flows`, `data-src`/`data-assumed` on nodes, `src`/`assumed` on steps. Refs are `path`, `path:line` or `path:start-end`; several → `;`-separated in the attribute, an array in a step.
 
 Always edit the `.legend`: one item per role you use, labelled with what that color means in your system (e.g. `compute` → "Worker"); delete the rest. Recolor `:root` CSS variables only for a restyle. After editing, search the file for `{{[A-Z]` (regex) — a correctly filled file has zero matches.
 
@@ -95,13 +107,19 @@ After generating, do this self-check:
 - [ ] Mode swap: pick the most different node between modes (usually the database) and verify ALL its mode-dependent fields are filled in (label, tech, port, payload, chips).
 - [ ] Did you generate the companion `architecture.md`? (Required — see Step 5.)
 
-Then run every check in `references/validation.md` the environment allows: the static check (needs only `node`); then, with `puppeteer-core` + Chrome, `node <skill-dir>/references/screenshot.js architecture.html /tmp/arch-preview` from the user's project (`<skill-dir>` = this SKILL.md's folder; exit `1` = page error, `2` = lint warnings — non-zero means fix the HTML) and read the canvas PNGs for overlapping or cut-off tiles; without either, `window.archValidate()` in the browser console (`[]` = clean).
+Then run every check in `references/validation.md` the environment allows. First the static lint (needs only `node`):
+
+```bash
+node <skill-dir>/references/spec.js lint architecture.html      # add --json for machine-readable findings
+```
+
+Exit `1` = errors (the page is broken or wrong — fix every one), `2` = warnings (fix them, or say in `architecture.md` why one stays — e.g. an unavoidable crossing), `0` = clean. Each finding has a rule code (`AD0xx`) and a fix hint; re-run until it passes. Then, with `puppeteer-core` + Chrome, `node <skill-dir>/references/screenshot.js architecture.html /tmp/arch-preview` from the user's project (`<skill-dir>` = this SKILL.md's folder; exit `1` = page error, `2` = lint warnings — non-zero means fix the HTML) and read the canvas PNGs for overlapping or cut-off tiles; without either, `window.archValidate()` in the browser console (`[]` = clean).
 
 ### Step 5 — Output the files
 
 Always two files:
 - `architecture.html` — the interactive diagram
-- `architecture.md` — text description (components, flows step-by-step, mode differences, scenarios for the workshop)
+- `architecture.md` — text description (components, flows step-by-step, mode differences, scenarios for the workshop). For a grounded diagram add an **Evidence** table (component → file:lines, at commit X) and an **Assumptions** list (everything marked assumed, and why). For an update, add **Changes** (the `spec.js diff` output).
 
 Save to the current working directory. Platform-specific overrides:
 - **Claude.ai** — use `/mnt/user-data/outputs/` instead
@@ -123,7 +141,8 @@ Tell the user where the files were saved and how to open them (`open architectur
 | `assets/css-tokens.css` | If user asks to restyle (e.g. light theme, different brand colors). Standalone tokens you can splice into existing CSS. |
 | `references/flow-design-patterns.md` | When planning a new system from scratch. Heuristics for node placement, naming flows, sequencing steps, choosing modes. |
 | `references/component-library.md` | When building the nodes list. Copy-paste node snippets for User/API/Service/DB/Queue/Cache/LLM/Cron/External/etc. with proper roles and icons. |
-| `references/validation.md` | **Step 4.** Static check (node only), how to run `references/screenshot.js` (headless-Chrome previews + lint) and its exit codes, browser-console fallback. |
+| `references/spec.js` | **Step 4** (`lint`), and when updating a diagram (`extract`, `diff`). Zero-dependency Node tool. |
+| `references/validation.md` | **Step 4.** `spec.js` rule codes and diffing, how to run `references/screenshot.js` (headless-Chrome previews + lint) and its exit codes, browser-console fallback. |
 | `examples/rag-eskadra-bielik.json` | Reference example: a real RAG system with 5 flows and offline/online modes. Read for topology layout, offline/online mode design (per-node tech/port swapping), and flow decomposition via `step_outline`. Payload/chip conventions are in the sections below, not the examples. |
 | `examples/auth-oauth2.json` | Reference example: an OAuth2 + session flow with dev/prod modes. Shows redirect flows and external IdP nodes. |
 | `examples/event-driven.json` | Reference example: event-driven microservices with Kafka, showing async fan-out flows. |
@@ -175,7 +194,7 @@ When a user picks a flow tab and lands on step N, every node and wire is classif
 
 ## Interaction model
 
-The diagram supports five ways to interact, in increasing order of viewer expertise:
+The diagram supports six ways to interact, in increasing order of viewer expertise:
 
 | Interaction | What happens | Who uses it |
 |---|---|---|
@@ -183,6 +202,7 @@ The diagram supports five ways to interact, in increasing order of viewer expert
 | Click Next/Prev (or →/←, Space) | Advance/rewind one step; Play at the end restarts the flow | Workshop attendees walking through |
 | **Click a node** | Jump to the first step where this node appears | Curious viewers exploring |
 | **Drag a node** (mouse/pen) or **Shift+Arrows** on a focused node | Reposition the node on the canvas; wires redraw live; layout saved per browser | Layout tweakers / presenters |
+| **Share a view** | The URL hash tracks flow, mode and step (`#flow=ask&mode=online&step=3`); copy the address bar to send someone that exact step | Reviewers, async walkthroughs |
 | **Fullscreen (F)** | Canvas fills the screen with the controls bar on top, flow tabs at the bottom, and the side panel as an overlay; Escape or the same button exits | Workshop presenters |
 
 **Node click vs drag.** A 5px movement threshold distinguishes a click (jump to step) from a drag (reposition). On touch screens nodes are tap-to-jump only, so swiping over a node still scrolls the page.
@@ -257,7 +277,7 @@ Maximum 3 chips per step. They're hints, not specifications.
 - `<!--` with a `<script` anywhere after it keeps the real `</script>` from closing the block — write `<\!--`.
 - `${…}` in a backtick payload runs as JavaScript (crash, or silently wrong text). Write `\${` (e.g. `\${{ secrets.TOKEN }}`) and `` \` `` for a backtick.
 
-**The page lints itself** (browser console, `window.archValidate()`, or `screenshot.js`): unknown node ids, tab/flow mismatches, unknown `onlyMode` / `data-modes` values, missing `title`/`color`, leftover placeholders. A clean console is part of "done".
+**The page lints itself** (browser console, `window.archValidate()`, or `screenshot.js`): unknown node ids, tab/flow mismatches, unknown `onlyMode` / `data-modes` values, missing `title`/`color`, leftover placeholders, and — in a grounded diagram — uncited nodes and steps. `spec.js lint` checks the same without a browser, plus layout (same-row spacing, wire crossings, node budget). A clean lint is part of "done".
 
 **Content Security Policy.** The template ships a CSP `<meta>` that allows only inline script/style and Google Fonts. If a user asks for an external image, script, or font, extend the matching directive (or they'll see a blocked request in the console).
 
@@ -295,9 +315,10 @@ If a user asks for something the template doesn't support, here's the difficulty
 | Progress bar | built-in | Thin bar below player shows step position in current flow. |
 | Flow note line | built-in | Set `note` on a flow (and `onlineNote` on an `onlyMode` flow); it renders under the player. |
 | Reduced motion | built-in | Honors `prefers-reduced-motion`: the flying packet is hidden and transitions collapse. |
-| Parallel steps (two simultaneous wires) | medium | Group steps as `{parallel: [step, step]}`; player advances both |
-| Branching flows (if-then-else) | hard | Currently linear. Either fork into separate flows or add a `branch` field with UI for picking the branch. |
-| Saving state in URL | small | Hash-based: `#mode=online&flow=ask&step=3` — parse in boot, update on changes |
+| Shareable link to a step | built-in | The URL hash keeps `flow`, `mode`, `step` (1-based); invalid values are ignored. |
+| Evidence / provenance | built-in | `SOURCE` + `data-src` / `src` (Step 1 → grounding protocol). Assumed parts render dashed. |
+| Parallel steps (two simultaneous wires) | not yet | Not supported by the player (the lint rejects `parallel`). Write consecutive steps and say "in parallel" in `desc`. |
+| Branching flows (if-then-else) | hard | Currently linear. Fork into separate flows (e.g. "cache hit" / "cache miss"). |
 
 Don't promise features the template doesn't support without flagging the work involved.
 
@@ -309,6 +330,6 @@ When the user gives feedback like "the diagram is too cramped" or "step 5 is con
 
 - **"Too cramped"** → use the whole grid (Step 3) and shorten `tech`/`port` text; never below 24% between nodes in a row. More than ~12 nodes → split the diagram.
 - **"Confusing step"** → the step description is doing too much. Split into two steps OR rewrite to focus on ONE handoff (X sends Y to Z, that's it).
-- **"It doesn't match how it really works"** → ask for the actual code path. Don't guess; the diagram has zero value if it lies about reality.
+- **"It doesn't match how it really works"** → ask for the actual code path (or read it), fix the node/step and its evidence. Don't guess; the diagram has zero value if it lies about reality — mark what you can't verify as assumed.
 - **"Make it pop more"** → resist. Didactic clarity > visual punch. Maybe one accent element (a glow on the result node when flow completes) but stop there.
 - **"Add a legend"** → already there. If they want it bigger, increase the `.legend` font-size and gap.

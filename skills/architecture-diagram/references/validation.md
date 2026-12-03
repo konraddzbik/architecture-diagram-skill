@@ -6,42 +6,65 @@ Three checks, from cheapest to most thorough. Run every one your environment all
 
 ---
 
-## 1. Static checks — needs only `node`
-
-Catches the failures that leave a blank, dead page: a script that no longer parses (an unescaped `</script>` or a typo), a raw `<!--` in the script, an unescaped `${…}` in a backtick payload, plus leftover placeholders, tab/flow mismatches, unknown step node ids and unknown `onlyMode` values. It doesn't check layout or colors.
+## 1. `spec.js lint` — needs only `node`
 
 ```bash
-node - architecture.html <<'EOF'
-const fs = require('fs'), vm = require('vm');
-const f = process.argv[2] || 'architecture.html', h = fs.readFileSync(f, 'utf8'), bad = [];
-const left = h.match(/\{\{[A-Z][A-Z0-9_]*\}\}/g);
-if (left) bad.push('unfilled placeholders: ' + [...new Set(left)].join(' '));
-const m = /<script>([\s\S]*?)<\/script>/.exec(h), js = m ? m[1] : '';
-try { new vm.Script(js); } catch (e) { bad.push('script does not parse (unescaped </script> or a JS typo?): ' + e.message); }
-if (/<!--/.test(js)) bad.push('script contains a raw <!-- (write <\\!--)');
-const ids = [...h.matchAll(/class="node"[^>]*data-id="([^"]+)"/g)].map(x => x[1]);
-const nav = (/<nav class="flowtabs"[\s\S]*?<\/nav>/.exec(h) || [''])[0];
-const tabs = [...nav.matchAll(/data-flow="([^"]+)"/g)].map(x => x[1]);
-const modes = [...h.matchAll(/<button data-mode="([^"]+)"/g)].map(x => x[1]);
-const src = /const flows = (\{[\s\S]*?\n\});/.exec(js);
-let flows = null;
-try { flows = vm.runInNewContext('(' + (src ? src[1] : 'null') + ')'); } catch (e) { bad.push('flows object does not evaluate (unescaped ${ in a payload?): ' + e.message); }
-if (flows) {
-  tabs.filter(t => !flows[t]).forEach(t => bad.push('tab "' + t + '" has no flows entry'));
-  for (const [k, fl] of Object.entries(flows)) {
-    if (!tabs.includes(k)) bad.push('flow "' + k + '" has no tab');
-    if (fl.onlyMode && modes.length && !modes.includes(fl.onlyMode)) bad.push('flow "' + k + '" onlyMode "' + fl.onlyMode + '" is not a mode');
-    (fl.steps || []).flatMap(s => s.parallel || [s]).forEach((s, i) => ['from', 'to'].forEach(p => {
-      if (!ids.includes(s[p])) bad.push('flow "' + k + '" step ' + (i + 1) + ': ' + p + ' "' + s[p] + '" is not a node id');
-    }));
-  }
-}
-ids.filter((x, i) => ids.indexOf(x) !== i).forEach(x => bad.push('duplicate node id ' + x));
-console.log(bad.length ? bad.join('\n') : 'static checks OK'); process.exitCode = bad.length ? 1 : 0;
-EOF
+node <skill-dir>/references/spec.js lint architecture.html          # human-readable
+node <skill-dir>/references/spec.js lint architecture.html --json   # for a fix-and-re-run loop
 ```
 
-Exit 0 prints `static checks OK`. The template's own comments contain no double-brace text, so any `{{…}}` match is a real leftover.
+| Exit | Meaning |
+|---|---|
+| `0` | Clean (`info` findings only) |
+| `2` | Warnings — fix them, or say in `architecture.md` why one stays |
+| `1` | Errors — the page is blank, broken or wrong; fix every one |
+
+Every finding carries a rule code, a fix hint, and where it applies (the node id, or the flow and step; `AD002` also gives the file line):
+
+| Code | Severity | What it catches |
+|---|---|---|
+| `AD001`–`AD005` | error | The script can't run: no/unclosed `flows` object, `${…}` in a backtick string (with its line), a raw `</script>` cutting the script short, a raw `<!--`, a syntax error in `flows`, `state` or `SOURCE` |
+| `AD006`, `AD007` | error | Past the hard limits (5 MB file, 200 flows, 1,000 steps per flow, 500 nodes) / more than 500 findings — refused instead of processed slowly |
+| `AD010` | error | A step's `from`/`to` is not a node id |
+| `AD011`, `AD012` | error | Missing/duplicate node id; missing role or a role without a color rule |
+| `AD014` | error / warning | Tab without a flow / flow without a tab, duplicate tabs |
+| `AD015` | error | Flow without steps; step that isn't an object; step without `title`/`color`, undefined color variable, a text field that isn't text, unsupported `parallel` |
+| `AD016`–`AD019` | warning | Per-mode keys or `data-*-<mode>` that match no mode, unknown `data-modes`/`onlyMode`, a step that can never play, bad `state.mode`/`state.flow` |
+| `AD020` | error | Leftover `{{PLACEHOLDER}}` |
+| `AD030` | warning | More than 12 nodes visible at once |
+| `AD031` | warning | Two wires of one flow cross (straight-line estimate on the authored grid) |
+| `AD032` | warning | Nodes < 24% apart in a row, or past `left` 78% / `top` 70% — they overlap or clip at 1280px |
+| `AD040`, `AD041` | warning | Grounded diagram (`SOURCE.commit` set): a node or step with neither evidence nor `assumed` |
+| `AD042` | error | A malformed evidence ref — must be repo-relative `path`, `path:line` or `path:start-end` (no absolute or `../` paths, lines from 1, start ≤ end) |
+| `AD043` | warning | `SOURCE.repo` is not an https URL (evidence shows as plain text) |
+| `AD044` | warning | Nodes or steps cite evidence but `SOURCE.commit` is empty — the refs aren't pinned, linked or checked |
+| `AD045` | info | Something is `assumed` without a reason — write `assumed:"why"` so the Assumptions list can say why |
+| `AD050` | info | Not grounded — fine for a design, wrong if you read a real repo |
+
+The tool never executes anything from the file: it reads the `flows` / `state` / `SOURCE` objects with a strict parser for plain data (strings, numbers, `true`/`false`/`null`, arrays, objects, `+` between strings, comments). A variable, function call, getter or regex in them is reported as `AD005` — keep these objects plain data. That makes it safe to run on diagrams from repos you don't trust: it reads the page the way a browser tokenizes it (comments skipped, a script ends at any `</script` + whitespace, `/` or `>`), works in linear time, and refuses inputs past its hard limits (`AD006`) instead of slowing down.
+
+### Diffing two versions
+
+```bash
+node <skill-dir>/references/spec.js extract architecture.html > architecture.spec.json   # normalized, deterministic
+node <skill-dir>/references/spec.js diff old/architecture.html architecture.html          # Markdown, ready for a PR
+```
+
+`diff` accepts HTML or an extracted JSON spec on either side and lists added/removed/changed components, modes, the source commit, and per-flow step changes (`+` / `−` / `~`); added components and steps show their evidence (`src …`) or _(assumed: why)_. `--exit-code` exits `1` when anything changed (exit `2` means a file could not be read as a diagram or spec — a broken file is never diffed as "everything removed"); `--level=3` starts at `###` so the output nests under a heading in `architecture.md`. `window.archSpec()` in the page returns the same JSON as `extract`.
+
+To check a diagram on every pull request, steps like these do it (the skill folder must be in the repo or on the runner; the diff step is skipped when the base branch has no diagram yet):
+
+```yaml
+- run: node path/to/architecture-diagram/references/spec.js lint docs/architecture.html
+- if: github.event_name == 'pull_request'
+  env:
+    BASE: ${{ github.base_ref }}
+  run: |
+    git fetch --depth=1 origin "$BASE"
+    if git show "origin/$BASE:docs/architecture.html" > "$RUNNER_TEMP/base.html" 2>/dev/null; then
+      node path/to/architecture-diagram/references/spec.js diff "$RUNNER_TEMP/base.html" docs/architecture.html >> "$GITHUB_STEP_SUMMARY"
+    fi
+```
 
 ---
 

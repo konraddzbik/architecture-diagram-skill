@@ -4,6 +4,115 @@ All notable changes to the **architecture-diagram** skill are documented here.
 The format is loosely based on [Keep a Changelog](https://keepachangelog.com/),
 and the project follows [Semantic Versioning](https://semver.org/).
 
+## [1.6.0] — 2026-12-03
+
+Trust release, driven by the December competitive re-check (#6). Other tools now
+check that an AI-drawn diagram is *well-formed*. This release makes it
+*checkable against the code*. A diagram can now cite where each component and
+call lives, link to a single step, and be linted and diffed without a browser.
+Regenerate a diagram from the updated `template.html` to pick everything up.
+Diagrams made with 1.5.0 keep working.
+
+### Added
+- **Evidence and provenance (#7).** A new optional `SOURCE` object
+  (`repo`, `commit`, `link` pattern) plus evidence fields:
+  - `data-src="path:start-end"` on nodes and `src` on steps.
+  - The side panel shows the step's call site and its target's definition as
+    links pinned to the commit. The default link style is GitHub/Gitea;
+    GitLab works through `link`. Only https repos become links, and refs are
+    URL-encoded.
+  - `data-assumed="why"` / `assumed:"why"` marks inferred parts. Assumed nodes
+    are drawn **dashed with an "assumed" label**. An assumed step's wire stays
+    dashed when active and its number gets a `?`. The panel shows the reason.
+  - Refs must be repo-relative (`path`, `path:line`, `path:start-end`, lines
+    from 1). Absolute and `../` paths are rejected, since they would make
+    broken links.
+  - When `SOURCE.commit` is set, the self-check warns about every node and
+    step that has neither evidence nor `assumed`.
+- **Shareable views (#17).** The URL hash tracks flow, mode and step
+  (`#flow=checkout&mode=prod&step=3`).
+  - Opening such a link restores that view. Editing the hash navigates.
+    Invalid values are ignored.
+  - The hash updates with `replaceState`, so Back still leaves the page.
+  - A page opened without a hash keeps a clean URL until the viewer moves.
+- **`references/spec.js` (#26, #27).** A zero-dependency Node tool:
+  - `lint` checks a generated diagram without a browser. Every finding has a
+    stable rule code (`AD001`–`AD050`), a fix hint, and the node or flow/step
+    it applies to. `--json` gives machine-readable output. Exit code `0` = clean,
+    `2` = warnings, `1` = errors.
+  - Beyond the in-page check, it catches `${…}` in backtick payloads (with
+    the line number), a script cut short by `</script>`, nodes overlapping in
+    a row or placed past the grid, wire crossings within a flow, more than 12
+    visible nodes, unsupported `parallel` steps, and malformed or missing
+    evidence. It also warns about refs cited while `SOURCE.commit` is empty,
+    which leaves them unpinned.
+  - It never executes anything from the file. `flows`, `state` and `SOURCE`
+    are read by a strict plain-data parser, so the tool is safe on diagrams
+    from untrusted repos. Anything that isn't plain data, such as a variable,
+    a call, a getter or a regex, is reported as `AD005` with its line.
+    Declarations are found only at the top level of the script, never inside
+    a payload string.
+  - It reads the page the way the browser's tokenizer does. Comments are
+    skipped, and a script ends at any `</script` followed by whitespace, `/`
+    or `>`. It works in linear time.
+  - It refuses hostile or broken inputs instead of grinding on them:
+    5 MB, 200 flows, 1,000 steps per flow, 500 nodes and 500 findings
+    (`AD006`/`AD007`).
+  - Objects where text is expected become findings, not crashes.
+  - `extract` prints the diagram as normalized, deterministic JSON.
+  - Three review rounds (agent UX, correctness/security, adversarial parser
+    review) found 35 issues, and all are fixed with regression tests. The
+    most serious: an early `vm`-based draft could run code from a crafted
+    file. It never shipped; the plain-data parser replaced it.
+  - `diff` compares two versions (HTML or JSON) and prints the architectural
+    changes as Markdown for a PR: components, modes, source commit, and steps
+    per flow. Added parts show their evidence or *(assumed: why)*.
+    `--exit-code` exits `1` when anything changed and `2` when a file can't
+    be read. A broken file is never diffed as "everything removed". JSON
+    specs saved with a BOM or as UTF-16 (Windows PowerShell) are read
+    correctly. Steps are matched on endpoints *and* title, so removing one
+    of two similar calls is reported as exactly that. `--level=N` sets the
+    heading depth.
+- `window.archSpec()` in the page returns the same JSON as `spec.js extract`.
+
+### Fixed
+- Mode button labels with inline markup (`<b>Dev</b> env`) lost all but the
+  bare text in the panel badge and announcements. The whole button text minus
+  the hint pill is now used.
+- A step that isn't an object (`null`) no longer makes the self-check throw.
+
+### Skill & docs
+- **Grounding protocol** in SKILL.md Step 1. When the system is in a repo:
+  read the code first, keep an evidence list, mark anything inferred as
+  assumed, leave out what can't be found, and set `SOURCE`. A design
+  proposal leaves `commit` empty and says so.
+- **Updating an existing diagram:** read the old file (`spec.js extract`),
+  keep ids, flow keys and positions, then put the `spec.js diff` output in
+  `architecture.md` → "Changes".
+- Step 4 now runs `spec.js lint` first. `validation.md` documents every rule
+  code, diffing, and a CI step that lints the diagram and posts the diff
+  against the base branch to the job summary. The inline static-check script it replaces
+  accepted `{parallel: […]}` steps the template cannot play; the new lint
+  rejects them, and the docs no longer promise them.
+- README: "Keeping a diagram up to date" (commit next to the code, a
+  regenerate prompt, diff in PRs) (#10), and linear flows listed under
+  known limits.
+
+### Tests
+- `tests/spec.test.js` (27 tests, Node only) covers the rule codes, exit
+  codes, deterministic `extract`, and `diff`.
+- `tests/ui.test.js` has 8 new headless tests:
+  - hash restore, rewrite and fallback; a clean URL on resize;
+  - evidence links and the assumed styling;
+  - uncited-evidence warnings;
+  - `archSpec()` equal to `spec.js extract` after a drag and a mode switch,
+    and without `SOURCE`;
+  - a hash change rendering once.
+- The contrast test now also measures the evidence rows.
+- The fixtures moved to `tests/fixture.js`, which adds a grounded variant.
+- `scripts/check.js` checks that `spec.js` lints the raw template with
+  placeholder errors only.
+
 ## [1.5.0] — 2026-10-22
 
 Usability and polish release: a second full review (runtime, visual UI, UX/a11y,
