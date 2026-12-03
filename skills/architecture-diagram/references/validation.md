@@ -40,7 +40,7 @@ Every finding carries a rule code, a fix hint, and where it applies (the node id
 | `AD045` | info | Something is `assumed` without a reason — write `assumed:"why"` so the Assumptions list can say why |
 | `AD050` | info | Not grounded — fine for a design, wrong if you read a real repo |
 
-The tool evaluates the page's `flows` / `state` / `SOURCE` object literals in an empty `vm` context — the same code a browser runs when the file is opened.
+The tool never executes anything from the file: it reads the `flows` / `state` / `SOURCE` objects with a strict parser for plain data (strings, numbers, `true`/`false`/`null`, arrays, objects, `+` between strings, comments). A variable, function call, getter or regex in them is reported as `AD005` — keep these objects plain data. That makes it safe to run on diagrams from repos you don't trust.
 
 ### Diffing two versions
 
@@ -49,7 +49,7 @@ node <skill-dir>/references/spec.js extract architecture.html > architecture.spe
 node <skill-dir>/references/spec.js diff old/architecture.html architecture.html          # Markdown, ready for a PR
 ```
 
-`diff` accepts HTML or an extracted JSON spec on either side and lists added/removed/changed components, modes, the source commit, and per-flow step changes (`+` / `−` / `~`); added components and steps show their evidence (`src …`) or _(assumed: why)_. `--exit-code` exits `1` when anything changed; `--level=3` starts at `###` so the output nests under a heading in `architecture.md`. `window.archSpec()` in the page returns the same JSON as `extract`.
+`diff` accepts HTML or an extracted JSON spec on either side and lists added/removed/changed components, modes, the source commit, and per-flow step changes (`+` / `−` / `~`); added components and steps show their evidence (`src …`) or _(assumed: why)_. `--exit-code` exits `1` when anything changed (exit `2` means a file could not be read as a diagram or spec — a broken file is never diffed as "everything removed"); `--level=3` starts at `###` so the output nests under a heading in `architecture.md`. `window.archSpec()` in the page returns the same JSON as `extract`.
 
 To check a diagram on every pull request, steps like these do it (the skill folder must be in the repo or on the runner; the diff step is skipped when the base branch has no diagram yet):
 

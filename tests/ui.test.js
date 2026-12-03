@@ -553,4 +553,30 @@ describe("architecture-diagram template (headless)", { skip: SKIP }, ()=>{
       assert.deepEqual(live, SPEC.buildSpec(SPEC.parseHtml(fs.readFileSync(file, "utf8"))));
     }
   });
+
+  test("hash change renders once; archSpec works without SOURCE; mode label keeps inline markup", async ()=>{
+    const f = path.join(tmpDir, "nosource.html");
+    let h = fs.readFileSync(FIXTURE, "utf8");
+    h = h.replace(/const SOURCE = \{[\s\S]*?\n\};\n/, "");
+    h = h.replace('<button data-mode="dev"  aria-pressed="false">', '<button data-mode="dev"  aria-pressed="false">').replace(/(<button data-mode="dev"[^>]*>)Dev /, "$1<b>Dev</b> env ");
+    fs.writeFileSync(f, h);
+    const { page, errors, close } = await open(f);
+    const r = await page.evaluate(async ()=>{
+      let n = 0;
+      const spy = new MutationObserver(()=>n++); spy.observe(document.getElementById("panelTitle"), { childList:true, characterData:true, subtree:true });
+      location.hash = "#flow=flow_b&mode=prod&step=3";
+      await new Promise(r=>setTimeout(r, 200));
+      spy.disconnect();
+      return { view:[state.flow, state.mode, state.step], titleWrites:n, spec: window.archSpec(), validate: window.archValidate() };
+    });
+    assert.deepEqual(r.view, ["flow_b", "prod", 2]);
+    assert.equal(r.titleWrites, 1);
+    assert.equal(r.spec.source, undefined);
+    assert.equal(r.spec.modes.find(m=>m.key === "dev").label, "Dev env");
+    assert.deepEqual(r.spec, SPEC.buildSpec(SPEC.parseHtml(h)));
+    assert.deepEqual(r.validate, []);
+    assert.deepEqual(errors, []);
+    await close();
+  });
 });
+

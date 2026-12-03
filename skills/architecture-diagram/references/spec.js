@@ -7,22 +7,28 @@
                                                          Markdown "what changed in the architecture"
 
    lint exit codes: 0 = clean (info only), 2 = warnings, 1 = errors (or unreadable input).
-   diff exit codes: 0, or with --exit-code 1 when the architecture changed.
+   diff exit codes: 0 = no changes (or changes without --exit-code), 1 = changed (with --exit-code),
+                    2 = a file could not be read as a diagram or spec.
 
    `extract` returns the same object as `window.archSpec()` in the page, so a
-   diagram can be diffed and reviewed without a browser. The flows/state/SOURCE
-   object literals are evaluated in an empty `vm` context — the same code the
-   browser runs when the file is opened; use it on files you would open anyway. */
+   diagram can be diffed and reviewed without a browser. Nothing in the file
+   is executed: the flows/state/SOURCE objects are read by a strict
+   plain-data parser (see parseData), so it is safe on untrusted files. */
 "use strict";
 const fs = require("fs");
-const vm = require("vm");
 
 /* ─── small helpers ─────────────────────────────────────────────────── */
-const ENT = { amp:"&", lt:"<", gt:">", quot:'"', apos:"'", nbsp:" ", larr:"←", rarr:"→", uarr:"↑", darr:"↓", ndash:"–", mdash:"—", middot:"·", hellip:"…", times:"×" };
+/* Named entities authors actually use (HTML names are case-sensitive). */
+const ENT = { amp:"&", lt:"<", gt:">", quot:'"', apos:"'", nbsp:"\u00a0", larr:"←", rarr:"→", uarr:"↑", darr:"↓", harr:"↔", lArr:"⇐", rArr:"⇒",
+  ndash:"–", mdash:"—", middot:"·", hellip:"…", times:"×", divide:"÷", bull:"•", deg:"°", plusmn:"±", le:"≤", ge:"≥", ne:"≠", asymp:"≈", infin:"∞",
+  lsquo:"‘", rsquo:"’", ldquo:"“", rdquo:"”", sbquo:"‚", bdquo:"„", laquo:"«", raquo:"»", lsaquo:"‹", rsaquo:"›", prime:"′", Prime:"″",
+  copy:"©", reg:"®", trade:"™", sect:"§", para:"¶", euro:"€", pound:"£", yen:"¥", cent:"¢", micro:"µ", check:"✓", cross:"✗",
+  thinsp:"\u2009", ensp:"\u2002", emsp:"\u2003", zwj:"\u200d", zwnj:"\u200c", shy:"\u00ad", lambda:"λ", alpha:"α", beta:"β", Delta:"Δ", sum:"∑" };
+function codePoint(n){ return (!Number.isFinite(n) || n === 0 || n > 0x10ffff || (n >= 0xd800 && n <= 0xdfff)) ? "\ufffd" : String.fromCodePoint(n); }
 function decode(s){
-  return String(s).replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e)=>{
-    if(e[0] === "#") return String.fromCodePoint(e[1].toLowerCase() === "x" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10));
-    return Object.prototype.hasOwnProperty.call(ENT, e.toLowerCase()) ? ENT[e.toLowerCase()] : m;
+  return String(s).replace(/&(#[xX][0-9a-fA-F]+|#\d+|[A-Za-z][A-Za-z0-9]*);/g, (m, e)=>{
+    if(e[0] === "#") return codePoint(e[1] === "x" || e[1] === "X" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10));
+    return Object.prototype.hasOwnProperty.call(ENT, e) ? ENT[e] : m;
   });
 }
 const collapse = s => String(s == null ? "" : s).replace(/[\s ]+/g, " ").trim();
@@ -31,10 +37,18 @@ function attrs(str){
   const out = {};
   const re = /([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
   let m;
-  while((m = re.exec(str))) out[m[1].toLowerCase()] = decode(m[2] !== undefined ? m[2] : m[3] !== undefined ? m[3] : m[4] !== undefined ? m[4] : "");
+  while((m = re.exec(str))) if(!Object.prototype.hasOwnProperty.call(out, m[1].toLowerCase())) out[m[1].toLowerCase()] = decode(m[2] !== undefined ? m[2] : m[3] !== undefined ? m[3] : m[4] !== undefined ? m[4] : "");
   return out;
 }
 const hasClass = (a, c) => (a.class || "").split(/\s+/).includes(c);
+/* Inner HTML of an element whose start tag ends at `from`, matching nested same-name tags. */
+function innerOf(html, from, tag){
+  const re = new RegExp("<(/?)" + tag + "\\b[^>]*>", "gi");
+  re.lastIndex = from;
+  let d = 1, m;
+  while((m = re.exec(html))){ d += m[1] ? -1 : 1; if(d === 0) return html.slice(from, m.index); }
+  return html.slice(from);
+}
 const lineAt = (text, idx) => text.slice(0, idx).split("\n").length;
 
 /* Evidence refs: repo-relative "path", "path:12" or "path:12-40"; several separated by ";" (attribute) or an array (step). */
@@ -59,61 +73,218 @@ function normAssumed(v){
 /* Same key order everywhere and no undefined values: byte-identical JSON for the same input. */
 const clean = o => JSON.parse(JSON.stringify(o));
 
-/* ─── JS literal extraction (strings, template literals, comments aware) ─── */
-function skipString(src, i, q){            /* i at the opening quote; returns index after the closing one */
-  i++;
-  while(i < src.length && src[i] !== q){
-    if(src[i] === "\\") i++;
-    else if(src[i] === "\n") return -1;
-    i++;
-  }
-  return i < src.length ? i + 1 : -1;
-}
-function skipTemplate(src, i, interps){    /* i after the opening backtick */
-  while(i < src.length){
-    const c = src[i];
-    if(c === "\\"){ i += 2; continue; }
-    if(c === "`") return i + 1;
-    if(c === "$" && src[i+1] === "{"){
-      interps.push(i);
-      i += 2;
-      let d = 1;
-      while(i < src.length && d > 0){
-        const ch = src[i];
-        if(ch === "`"){ i = skipTemplate(src, i + 1, interps); if(i < 0) return -1; continue; }
-        if(ch === '"' || ch === "'"){ i = skipString(src, i, ch); if(i < 0) return -1; continue; }
-        if(ch === "{") d++;
-        else if(ch === "}") d--;
-        i++;
-      }
-      continue;
-    }
-    i++;
-  }
-  return -1;
-}
-/* Returns { text, start, interps } for `const <name> = { … }` or null. */
-function extractLiteral(src, name){
-  const re = new RegExp("\\b(?:const|let|var)\\s+" + name + "\\s*=\\s*\\{");
-  const m = re.exec(src);
-  if(!m) return null;
-  const start = m.index + m[0].length - 1;
+/* ─── reading the page script WITHOUT running it ───────────────────────
+   The `flows` / `state` / `SOURCE` objects are read by a strict parser for
+   plain data (objects, arrays, strings, template strings without ${…},
+   numbers, true/false/null/undefined, `+` between strings, comments, trailing
+   commas). Nothing from the file is ever executed, so a hostile
+   architecture.html cannot run code here. Anything that isn't plain data is
+   reported as AD005 instead. */
+
+/* Same-length copy of `src` with comments, strings, templates and regex
+   literals blanked out (newlines kept), so braces and declarations can be
+   found by position. Also returns where `${` occurs inside templates. */
+function maskScript(src){
+  const out = src.split("");
   const interps = [];
-  let i = start, depth = 0;
+  const blank = (from, to) => { for(let k = from; k < to && k < out.length; k++) if(out[k] !== "\n" && out[k] !== "\r") out[k] = " "; };
+  let i = 0, prev = "";              /* prev = last significant code char (for regex detection) */
+  const skipStr = (q) => {           /* at opening quote → index after closing quote (or end) */
+    let j = i + 1;
+    while(j < src.length && src[j] !== q && src[j] !== "\n"){ j += src[j] === "\\" ? (src[j+1] === "\r" && src[j+2] === "\n" ? 3 : 2) : 1; }
+    return Math.min(src.length, j + 1);
+  };
+  const skipTpl = (j) => {           /* j after the opening backtick → index after the closing one */
+    while(j < src.length){
+      const c = src[j];
+      if(c === "\\"){ j += 2; continue; }
+      if(c === "`") return j + 1;
+      if(c === "$" && src[j+1] === "{"){
+        interps.push(j);
+        let d = 1; j += 2;
+        while(j < src.length && d > 0){
+          const ch = src[j];
+          if(ch === "`"){ j = skipTpl(j + 1); continue; }
+          if(ch === '"' || ch === "'"){ const save = i; i = j; j = skipStr(ch); i = save; continue; }
+          if(ch === "{") d++; else if(ch === "}") d--;
+          j++;
+        }
+        continue;
+      }
+      j++;
+    }
+    return src.length;
+  };
   while(i < src.length){
     const c = src[i], n = src[i+1];
-    if(c === "/" && n === "/"){ const e = src.indexOf("\n", i); if(e < 0) return null; i = e; continue; }
-    if(c === "/" && n === "*"){ const e = src.indexOf("*/", i + 2); if(e < 0) return null; i = e + 2; continue; }
-    if(c === '"' || c === "'"){ i = skipString(src, i, c); if(i < 0) return null; continue; }
-    if(c === "`"){ i = skipTemplate(src, i + 1, interps); if(i < 0) return null; continue; }
-    if(c === "{") depth++;
-    else if(c === "}"){ depth--; if(depth === 0) return { text: src.slice(start, i + 1), start, interps }; }
+    if(c === "/" && n === "/"){ let e = src.indexOf("\n", i); if(e < 0) e = src.length; blank(i, e); i = e; continue; }
+    if(c === "/" && n === "*"){ let e = src.indexOf("*/", i + 2); e = e < 0 ? src.length : e + 2; blank(i, e); i = e; continue; }
+    if(c === '"' || c === "'"){ const e = skipStr(c); blank(i, e); i = e; prev = "a"; continue; }
+    if(c === "`"){ const e = skipTpl(i + 1); blank(i, e); i = e; prev = "a"; continue; }
+    if(c === "/" && (prev === "" || "(,=:[!&|?{};+-*%<>~^".includes(prev))){   /* regex literal */
+      let j = i + 1, cls = false;
+      while(j < src.length && src[j] !== "\n"){
+        if(src[j] === "\\"){ j += 2; continue; }
+        if(src[j] === "[") cls = true; else if(src[j] === "]") cls = false;
+        else if(src[j] === "/" && !cls) break;
+        j++;
+      }
+      j++;
+      while(j < src.length && /[a-z]/i.test(src[j])) j++;
+      blank(i, j); i = j; prev = "a"; continue;
+    }
+    if(!/\s/.test(c)) prev = /[\w$)\]]/.test(c) ? "a" : c;
     i++;
+  }
+  return { masked: out.join(""), interps };
+}
+
+/* `const <name> = { … }` at the top level of the script (not inside a string,
+   comment or function): { start, end } of the object literal, or null. */
+function findDecl(masked, name){
+  const re = new RegExp("\\b(?:const|let|var)\\s+" + name + "\\s*=\\s*\\{", "g");
+  let m;
+  while((m = re.exec(masked))){
+    let depth = 0;
+    for(let k = 0; k < m.index; k++){ const c = masked[k]; if(c === "{" || c === "(" || c === "[") depth++; else if(c === "}" || c === ")" || c === "]") depth--; }
+    if(depth !== 0) continue;
+    const start = m.index + m[0].length - 1;
+    let d = 0;
+    for(let k = start; k < masked.length; k++){
+      const c = masked[k];
+      if(c === "{") d++;
+      else if(c === "}"){ d--; if(d === 0) return { start, end: k + 1 }; }
+    }
+    return { start, end: -1 };
   }
   return null;
 }
-function evalLiteral(text){
-  return vm.runInNewContext("(" + text + ")", Object.create(null), { timeout: 1000 });
+
+class DataError extends Error { constructor(msg, at){ super(msg); this.at = at; } }
+const ESC = { n:"\n", t:"\t", r:"\r", b:"\b", f:"\f", v:"\v", 0:"\0" };
+/* Strict plain-data parser. `onInterp(pos)` is told about `${` in templates
+   (kept as literal text so the rest can still be checked). */
+function parseData(src, from, to, onInterp){
+  let i = from;
+  const fail = (msg) => { throw new DataError(msg, i); };
+  const ws = () => {
+    for(;;){
+      while(i < to && /\s/.test(src[i])) i++;
+      if(src[i] === "/" && src[i+1] === "/"){ while(i < to && src[i] !== "\n") i++; continue; }
+      if(src[i] === "/" && src[i+1] === "*"){ const e = src.indexOf("*/", i + 2); if(e < 0 || e >= to) fail("unclosed comment"); i = e + 2; continue; }
+      return;
+    }
+  };
+  const escape = (tpl) => {          /* at the backslash */
+    const c = src[i+1];
+    if(c === "\r" && src[i+2] === "\n"){ i += 3; return ""; }
+    if(c === "\n" || c === "\r" || c === " " || c === " "){ i += 2; return ""; }
+    if(c === "x"){ const h = src.slice(i + 2, i + 4); if(!/^[0-9a-f]{2}$/i.test(h)) fail("bad \\x escape"); i += 4; return String.fromCharCode(parseInt(h, 16)); }
+    if(c === "u"){
+      if(src[i+2] === "{"){ const e = src.indexOf("}", i + 3); const h = src.slice(i + 3, e); if(e < 0 || !/^[0-9a-f]{1,6}$/i.test(h) || parseInt(h, 16) > 0x10ffff) fail("bad \\u{} escape"); i = e + 1; return String.fromCodePoint(parseInt(h, 16)); }
+      const h = src.slice(i + 2, i + 6); if(!/^[0-9a-f]{4}$/i.test(h)) fail("bad \\u escape"); i += 6; return String.fromCharCode(parseInt(h, 16));
+    }
+    if(c === "0" && /[0-9]/.test(src[i+2] || "")) fail("octal escapes are not allowed");
+    i += 2;
+    return Object.prototype.hasOwnProperty.call(ESC, c) ? ESC[c] : c;
+  };
+  const str = () => {
+    const q = src[i++]; let out = "";
+    while(i < to && src[i] !== q){
+      if(src[i] === "\\"){ out += escape(false); continue; }
+      if(src[i] === "\n" || src[i] === "\r") fail("unterminated string");
+      out += src[i++];
+    }
+    if(src[i] !== q) fail("unterminated string");
+    i++;
+    return out;
+  };
+  const tpl = () => {
+    i++; let out = "";
+    while(i < to && src[i] !== "`"){
+      if(src[i] === "\\"){ out += escape(true); continue; }
+      if(src[i] === "$" && src[i+1] === "{"){ if(onInterp) onInterp(i); out += "${"; i += 2; continue; }
+      if(src[i] === "\r"){ out += "\n"; i += src[i+1] === "\n" ? 2 : 1; continue; }   /* JS normalizes CRLF in templates */
+      out += src[i++];
+    }
+    if(src[i] !== "`") fail("unterminated template string");
+    i++;
+    return out;
+  };
+  const num = () => {
+    const m = /^-?(?:0[xX][0-9a-fA-F]+|(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)/.exec(src.slice(i, Math.min(to, i + 64)));
+    if(!m) fail("unexpected token");
+    i += m[0].length;
+    return Number(m[0]);
+  };
+  const ident = () => { const m = /^[A-Za-z_$][\w$]*/.exec(src.slice(i, Math.min(to, i + 256))); return m ? m[0] : null; };
+  const atom = () => {
+    ws();
+    const c = src[i];
+    if(c === "{") return obj();
+    if(c === "[") return arr();
+    if(c === '"' || c === "'") return str();
+    if(c === "`") return tpl();
+    if(c === "-" || c === "." || /[0-9]/.test(c || "")) return num();
+    const id = ident();
+    if(id === "true" || id === "false"){ i += id.length; return id === "true"; }
+    if(id === "null"){ i += 4; return null; }
+    if(id === "undefined"){ i += 9; return undefined; }
+    fail(id ? `"${id}" is not plain data (variables, calls and functions are not allowed here)` : `unexpected "${c === undefined ? "end" : c}"`);
+  };
+  const value = () => {
+    let v = atom();
+    for(;;){
+      ws();
+      if(src[i] !== "+" || src[i+1] === "+") return v;
+      i++;
+      const w = atom();
+      if(typeof v !== "string" && typeof w !== "string") fail("only strings can be joined with +");
+      v = String(v) + String(w);
+    }
+  };
+  const obj = () => {
+    i++;
+    const o = Object.create(null);
+    for(;;){
+      ws();
+      if(src[i] === "}"){ i++; return o; }
+      let key;
+      if(src[i] === '"' || src[i] === "'") key = str();
+      else if(/[0-9]/.test(src[i] || "")) key = String(num());
+      else {
+        key = ident();
+        if(!key) fail(`unexpected "${src[i] === undefined ? "end" : src[i]}" in an object`);
+        i += key.length;
+      }
+      ws();
+      if(src[i] !== ":") fail(`"${key}" needs a ":" value (getters, methods and shorthand are not plain data)`);
+      i++;
+      o[key] = value();
+      ws();
+      if(src[i] === ","){ i++; continue; }
+      if(src[i] === "}"){ i++; return o; }
+      fail(`expected "," or "}" after "${key}"`);
+    }
+  };
+  const arr = () => {
+    i++;
+    const a = [];
+    for(;;){
+      ws();
+      if(src[i] === "]"){ i++; return a; }
+      a.push(value());
+      ws();
+      if(src[i] === ","){ i++; continue; }
+      if(src[i] === "]"){ i++; return a; }
+      fail('expected "," or "]" in an array');
+    }
+  };
+  const v = value();
+  ws();
+  if(i !== to) fail("unexpected text after the object");
+  /* plain prototype-free copy without undefined, so nothing hostile survives */
+  return JSON.parse(JSON.stringify(v));
 }
 
 /* ─── parse a generated HTML file ───────────────────────────────────── */
@@ -169,12 +340,13 @@ function parseHtml(html){
     const stop = i + 1 < starts.length ? starts[i+1].at : (wiresAt > s.end ? wiresAt : markup.length);
     const block = markup.slice(s.end, stop);
     const part = {};
-    for(const d of block.matchAll(/<div\b([^>]*)>([\s\S]*?)<\/div>/gi)){
-      const a = attrs(d[1]);
-      for(const cls of ["label", "tech", "port"]) if(hasClass(a, cls) && !part[cls]) part[cls] = { a, text: textOf(d[2]) };
+    for(const d of block.matchAll(/<([a-z][a-z0-9]*)\b([^>]*)>/gi)){
+      const a = attrs(d[2]);
+      for(const cls of ["label", "tech", "port"]) if(hasClass(a, cls) && !part[cls]) part[cls] = { a, text: textOf(innerOf(block, d.index + d[0].length, d[1])) };
     }
     const style = s.a.style || "";
-    const pct = k => { const r = new RegExp("(?:^|;)\\s*" + k + "\\s*:\\s*(-?[\\d.]+)%").exec(style); return r ? parseFloat(r[1]) : undefined; };
+    /* like the browser: the last declaration of a property wins */
+    const pct = k => { let v; for(const r of style.matchAll(new RegExp("(?:^|;)\\s*" + k + "\\s*:\\s*([^;]*)", "gi"))) v = r[1].trim(); const m = /^(-?[\d.]+)%$/.exec(v || ""); return m ? parseFloat(m[1]) : undefined; };
     out.nodes.push({ a: s.a, part, x: pct("left"), y: pct("top") });
   });
 
@@ -185,20 +357,26 @@ function parseHtml(html){
   }
   if(main.text.includes("<!" + "--"))
     add("error", "AD004", "the script contains a raw \"<!--\"", "write it as <\\!-- inside strings (followed by <script it swallows the page's script)");
-  const lit = extractLiteral(main.text, "flows");
-  if(!lit){
-    add("error", "AD001", "the `flows` object literal is not closed", "check for an unescaped </script>, an unterminated string or a missing brace");
+  const { masked, interps } = maskScript(main.text);
+  const lit = findDecl(masked, "flows");
+  if(!lit || lit.end < 0){
+    add("error", "AD001", lit ? "the `flows` object literal is not closed" : "no top-level `const flows = { … }` found", "check for an unescaped </script>, an unterminated string or a missing brace");
     return out;
   }
-  lit.interps.forEach(p => add("error", "AD002", "a backtick string contains `${…}`, which runs as JavaScript",
-    "escape it as \\${ (e.g. GitHub Actions \\${{ secrets.X }})", "line " + lineAt(html, main.offset + p)));
-  try{ out.flows = evalLiteral(lit.text); }
-  catch(e){ add("error", "AD005", "the `flows` object does not evaluate: " + e.message, "fix the JavaScript syntax (or escape `${` in backtick strings)"); }
-  for(const [name, key] of [["state", "state"], ["SOURCE", "source"]]){
-    const l = extractLiteral(main.text, name);
+  const where = pos => "line " + lineAt(html, main.offset + pos);
+  interps.filter(p => p > lit.start && p < lit.end).forEach(p => add("error", "AD002", "a backtick string contains `${…}`, which runs as JavaScript",
+    "escape it as \\${ (e.g. GitHub Actions \\${{ secrets.X }})", where(p)));
+  for(const [name, key] of [["flows", "flows"], ["state", "state"], ["SOURCE", "source"]]){
+    const l = name === "flows" ? lit : findDecl(masked, name);
     if(!l) continue;
-    try{ out[key] = evalLiteral(l.text); }
-    catch(e){ out.broken.push(name); add("error", "AD005", "`" + name + "` does not evaluate: " + e.message, "fix the JavaScript syntax — the whole page script fails to run"); }
+    if(l.end < 0){ out.broken.push(name); add("error", "AD005", "`" + name + "` object is not closed", "fix the JavaScript syntax — the whole page script fails to run"); continue; }
+    try{ out[key] = parseData(main.text, l.start, l.end); }
+    catch(e){
+      out.broken.push(name);
+      add("error", "AD005", "`" + name + "` is not plain data: " + e.message,
+        name === "flows" ? "keep flows to strings, numbers, arrays and objects (escape `${` in backtick strings); a syntax error here blanks the page"
+                         : "fix it — the whole page script fails to run", e.at !== undefined ? where(e.at) : undefined);
+    }
   }
   return out;
 }
@@ -206,7 +384,7 @@ function parseHtml(html){
 /* ─── normalized spec (must equal window.archSpec() in the page) ────── */
 function buildSpec(p, full){
   const flowsObj = p.flows || {};
-  const order = p.tabs.filter(k => Object.prototype.hasOwnProperty.call(flowsObj, k));
+  const order = p.tabs.filter(k => Object.prototype.hasOwnProperty.call(flowsObj, k) && flowsObj[k]);   /* = FLOW_ORDER in the page */
   Object.keys(flowsObj).forEach(k => { if(!order.includes(k)) order.push(k); });
   const uniq = [];
   order.forEach(k => { if(!uniq.includes(k)) uniq.push(k); });
@@ -239,13 +417,14 @@ function buildSpec(p, full){
       };
     }),
     flows: uniq.map(k => {
-      const f = flowsObj[k] || {};
+      const f = (flowsObj[k] && typeof flowsObj[k] === "object") ? flowsObj[k] : {};
       return {
         key: k,
         name: f.name,
         note: f.note || undefined,
         onlyMode: f.onlyMode || undefined,
-        steps: (Array.isArray(f.steps) ? f.steps : []).map(s => {
+        steps: (Array.isArray(f.steps) ? f.steps : []).map(s0 => {
+          const s = (s0 && typeof s0 === "object") ? s0 : {};
           const st = {
             from: s.from, to: s.to, title: s.title, route: s.route || undefined,
             src: normRefs(s.src), assumed: normAssumed(s.assumed)
@@ -324,7 +503,8 @@ function lint(html){
       if(f.onlyMode && modes.length && !modes.includes(f.onlyMode)) add("warning", "AD017", `flow "${k}" onlyMode "${f.onlyMode}" is not a mode button`, "use a data-mode value");
       f.steps.forEach((s, i)=>{
         const at = `flow "${k}" step ${i + 1}`;
-        if(s && Array.isArray(s.parallel)){ add("error", "AD015", `${at}: "parallel" steps are not supported by the template`, "write them as consecutive steps and say \"in parallel\" in desc"); return; }
+        if(!s || typeof s !== "object" || Array.isArray(s)){ add("error", "AD015", `${at} is not a step object`, "each step is { from, to, color, title, … }"); return; }
+        if(Array.isArray(s.parallel)){ add("error", "AD015", `${at}: "parallel" steps are not supported by the template`, "write them as consecutive steps and say \"in parallel\" in desc"); return; }
         ["from", "to"].forEach(side => { if(!byId.has(s[side])) add("error", "AD010", `${at}: ${side} "${s[side]}" is not a node id`, "use a data-id of a .node (known: " + ids.join(", ") + ")"); });
         if(!s.title) add("error", "AD015", `${at}: missing title`, "every step needs a title");
         if(!s.color) add("error", "AD015", `${at}: missing color`, "e.g. color:\"--c-orch\"");
@@ -350,6 +530,7 @@ function lint(html){
       cands.forEach(m=>{
         const segs = [];
         f.steps.forEach(s=>{
+          if(!s || typeof s !== "object") return;
           const a = byId.get(s.from), b = byId.get(s.to);
           if(!a || !b || a === b || a.x === undefined || b.x === undefined) return;
           if(m && ((a.modes && !a.modes.includes(m)) || (b.modes && !b.modes.includes(m)))) return;
@@ -402,6 +583,28 @@ function lcs(a, b, eq){
   while(j < m) out.push(["+", null, j++]);
   return out;
 }
+/* After an exact (from, to, title) alignment, a removed and an added step with the
+   same endpoints inside one gap are the same step edited: report them as one "=". */
+function pairChanges(ops, a, b){
+  const out = [];
+  for(let k = 0; k < ops.length;){
+    if(ops[k][0] === "="){ out.push(ops[k++]); continue; }
+    const gap = [];
+    while(k < ops.length && ops[k][0] !== "=") gap.push(ops[k++]);
+    const used = new Set();
+    const pairOf = new Map();
+    gap.forEach((g, gi)=>{
+      if(g[0] !== "-") return;
+      const hi = gap.findIndex((h, x) => h[0] === "+" && !used.has(x) && b[h[2]].from === a[g[1]].from && b[h[2]].to === a[g[1]].to);
+      if(hi >= 0){ used.add(hi); used.add(gi); pairOf.set(hi, g[1]); }
+    });
+    gap.forEach((g, gi)=>{
+      if(pairOf.has(gi)) out.push(["=", pairOf.get(gi), g[2]]);
+      else if(!used.has(gi)) out.push(g);
+    });
+  }
+  return out;
+}
 const q = v => v === undefined ? "—" : "`" + (Array.isArray(v) ? v.join("; ") : String(v)).replace(/`/g, "'") + "`";
 /* Evidence status, so a reviewer sees whether an added part is verified. */
 const proof = x => x.assumed !== undefined ? ` _(assumed${x.assumed === true ? "" : ": " + x.assumed})_` : x.src ? ` · src ${q(x.src)}` : "";
@@ -443,7 +646,7 @@ function diffSpecs(A, B, level){
     const d = [];
     if(o.name !== f.name) d.push(`  - renamed ${q(o.name)} → ${q(f.name)}`);
     if(o.onlyMode !== f.onlyMode) d.push(`  - onlyMode ${q(o.onlyMode)} → ${q(f.onlyMode)}`);
-    lcs(o.steps, f.steps, (x, y) => x.from === y.from && x.to === y.to).forEach(([op, i, j])=>{
+    pairChanges(lcs(o.steps, f.steps, (x, y) => x.from === y.from && x.to === y.to && x.title === y.title), o.steps, f.steps).forEach(([op, i, j])=>{
       if(op === "-") d.push(`  - − ${stepLine(o.steps[i], i + 1)}`);
       else if(op === "+") d.push(`  - + ${stepLine(f.steps[j], j + 1)}`);
       else {
@@ -460,14 +663,26 @@ function diffSpecs(A, B, level){
 }
 
 /* ─── CLI ───────────────────────────────────────────────────────────── */
+/* UTF-8 (with or without BOM) or UTF-16 with a BOM — what Windows PowerShell 5.1 `>` writes. */
+function readText(file){
+  const buf = fs.readFileSync(file);
+  if(buf[0] === 0xff && buf[1] === 0xfe) return buf.slice(2).toString("utf16le");
+  if(buf[0] === 0xfe && buf[1] === 0xff){ const b = Buffer.from(buf.slice(2)); b.swap16(); return b.toString("utf16le"); }
+  return buf.toString("utf8").replace(/^\ufeff/, "");
+}
+/* A file the tool can't read is an error, never an empty diagram (which would diff as "everything removed"). */
 function loadSpec(file, full){
-  const text = fs.readFileSync(file, "utf8");
+  const text = readText(file);
   if(/^\s*\{/.test(text)){
     const s = JSON.parse(text);
     if(!s || s.spec !== 1 || !Array.isArray(s.nodes) || !Array.isArray(s.flows)) throw new Error(`${file} is not an architecture spec (expected "spec": 1 with nodes and flows)`);
     return s;
   }
-  return buildSpec(parseHtml(text), full);
+  const p = parseHtml(text);
+  const fatal = p.findings.find(f => f.severity === "error" && /^AD00[1-5]$/.test(f.code));
+  if(fatal) throw new Error(`${file}: ${fatal.code} ${fatal.message}${fatal.where ? " (" + fatal.where + ")" : ""}`);
+  if(!p.nodes.length && !p.flows) throw new Error(`${file} is not an architecture diagram (no .node elements and no flows)`);
+  return buildSpec(p, full);
 }
 
 function main(argv){
@@ -476,7 +691,7 @@ function main(argv){
   const usage = "usage: node spec.js lint <file.html> [--json] | extract <file.html> [--full] | diff <old> <new> [--exit-code] [--full] [--level=N]";
   try{
     if(cmd === "lint" && files.length === 1){
-      const findings = lint(fs.readFileSync(files[0], "utf8"));
+      const findings = lint(readText(files[0]));
       const errors = findings.filter(f => f.severity === "error").length, warnings = findings.filter(f => f.severity === "warning").length;
       if(flags.has("--json")) process.stdout.write(JSON.stringify({ file: files[0], errors, warnings, findings }, null, 2) + "\n");
       else {
@@ -500,12 +715,12 @@ function main(argv){
       return flags.has("--exit-code") && body.length ? 1 : 0;
     }
     console.error(usage);
-    return 1;
+    return cmd === "diff" ? 2 : 1;
   }catch(e){
     console.error("spec.js: " + e.message);
-    return 1;
+    return cmd === "diff" ? 2 : 1;      /* diff: 1 is reserved for "changed" (like git diff --exit-code) */
   }
 }
 
 if(require.main === module) process.exitCode = main(process.argv.slice(2));
-module.exports = { parseHtml, buildSpec, lint, diffSpecs, extractLiteral, main };
+module.exports = { parseHtml, buildSpec, lint, diffSpecs, parseData, maskScript, findDecl, main };

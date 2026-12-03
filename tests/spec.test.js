@@ -141,3 +141,69 @@ describe("spec.js extract / diff", ()=>{
     assert.match(run("diff", J, A).stdout, /No architectural changes/);
   });
 });
+
+describe("spec.js safety & robustness (review findings)", ()=>{
+  const marker = path.join(os.tmpdir(), "arch-spec-pwned-" + process.pid);
+  test("nothing in the file is executed — hostile literals are AD005, not code", ()=>{
+    const payloads = [
+      `steps: Object.assign([], { map(cb){ cb.constructor("require('fs').writeFileSync(${JSON.stringify(marker)}, 'x')")(); return []; } }),`,
+      "get steps(){ for(;;){} },",
+      "steps: (()=>{ require('fs').writeFileSync('" + marker.replace(/\\/g, "/") + "', 'x'); return []; })(),",
+      "steps: SHARED,"
+    ];
+    for(const pl of payloads){
+      const bad = sub(FIXTURE, 'flow_a: {\n    name:', "flow_a: {\n    " + pl + "\n    name:");
+      const r = spawnSync(process.execPath, [TOOL, "lint", tmp("h.html", bad)], { encoding: "utf8", timeout: 10000 });
+      assert.equal(r.status, 1, pl);
+      assert.match(r.stdout, /AD005/, pl);
+      assert.equal(run("extract", tmp("h2.html", bad)).status, 1, "extract must refuse: " + pl);
+    }
+    assert.equal(fs.existsSync(marker), false, "a payload ran code");
+  });
+  test("parseData: plain data only, JS string semantics", ()=>{
+    const P = t => SPEC.parseData(t, 0, t.length);
+    assert.deepEqual(P("{a:'x\\n', \"b\":[1,-2.5,true,null,], c:`l1\r\nl2`, d:'a'+'b', /* c */ e:undefined,}"), { a:"x\n", b:[1,-2.5,true,null], c:"l1\nl2", d:"ab" });
+    assert.equal(P("{s:\"POST \\\r\n/x\"}").s, "POST /x");           /* CRLF line continuation */
+    for(const bad of ["{a: b}", "{a(){}}", "{get a(){ return 1 }}", "{[k]: 1}", "{...x}", "{a: /re/}", "{a: 1 + 2}"]) assert.throws(()=>P(bad), bad);
+  });
+  test("declarations inside strings are ignored (top level only)", ()=>{
+    const bad = sub(FIXTURE, "`POST /endpoint\n", "`POST /endpoint\nconst SOURCE = { commit: \"abc\" }; const state = { mode: \"dark\" };\n");
+    const c = codes(bad);
+    assert.ok(!c.includes("AD040") && !c.includes("AD019") && c.includes("AD050"), String(c));
+    assert.equal(JSON.parse(run("extract", tmp("d.html", bad)).stdout).source, undefined);
+  });
+  test("diff: a broken file exits 2, never diffs as 'everything removed'", ()=>{
+    const A = tmp("a.html", FIXTURE);
+    const broken = tmp("b.html", sub(FIXTURE, 'flow_a: {\n    name:', "flow_a: {\n    extra: SHARED,\n    name:"));
+    const r = run("diff", A, broken, "--exit-code");
+    assert.equal(r.status, 2);
+    assert.doesNotMatch(r.stdout, /removed flow/);
+    assert.equal(run("diff", A, path.join(os.tmpdir(), "does-not-exist.html"), "--exit-code").status, 2);
+  });
+  test("diff reads JSON specs written with a BOM or as UTF-16 (Windows PowerShell)", ()=>{
+    const A = tmp("a.html", FIXTURE);
+    const json = execFileSync(process.execPath, [TOOL, "extract", A], { encoding: "utf8" });
+    const bom = tmp("bom.json", "\ufeff" + json);
+    const u16 = path.join(path.dirname(bom), "u16.json");
+    fs.writeFileSync(u16, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(json, "utf16le")]));
+    for(const f of [bom, u16]) assert.match(run("diff", f, A).stdout, /No architectural changes/, f);
+  });
+  test("diff: removing one of two steps with the same endpoints is reported as that removal", ()=>{
+    const mk = steps => ({ spec:1, title:"t", modes:[], nodes:[{id:"api"},{id:"db"},{id:"user"}], flows:[{ key:"f", name:"F", steps }] });
+    const A = mk([{from:"api",to:"db",title:"Write audit log"},{from:"api",to:"db",title:"Read order"},{from:"api",to:"user",title:"Respond"}]);
+    const B = mk([{from:"api",to:"db",title:"Read order"},{from:"api",to:"user",title:"Respond"}]);
+    const out = SPEC.diffSpecs(A, B).join("\n");
+    assert.match(out, /− 1\. api → db: Write audit log/);
+    assert.doesNotMatch(out, /~/);
+    const C = mk([{from:"api",to:"db",title:"Write audit trail"},{from:"api",to:"db",title:"Read order"},{from:"api",to:"user",title:"Respond"}]);
+    assert.match(SPEC.diffSpecs(A, C).join("\n"), /~ 1\. api → db: title `Write audit log` → `Write audit trail`/);
+  });
+  test("markup parity: entities, nested and non-div parts, first duplicate attribute, last left", ()=>{
+    let h = sub(FIXTURE, '<div class="label">Order API</div>', '<span class="label">Order&rsquo;s API &copy; &#x110000;</span>');
+    h = sub(h, '<div class="tech">FastAPI</div>', '<div class="meta"><div class="tech">FastAPI</div></div>');
+    h = sub(h, 'data-id="orch" style="left: 26%; top: 38%;"', 'data-id="orch" data-id="dup" style="left: 10%; top: 38%; left: 26%;"');
+    const n = SPEC.buildSpec(SPEC.parseHtml(h)).nodes.find(x => x.id === "orch");
+    assert.deepEqual([n.label, n.tech, n.x], ["Order’s API © \ufffd", "FastAPI", 26]);
+  });
+});
+

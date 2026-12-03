@@ -46,13 +46,29 @@ Diagrams made with 1.5.0 keep working.
     visible nodes, unsupported `parallel` steps, and malformed or missing
     evidence. It also warns about refs cited while `SOURCE.commit` is empty,
     which leaves them unpinned.
+  - It never executes anything from the file. `flows`, `state` and `SOURCE`
+    are read by a strict plain-data parser, so the tool is safe on diagrams
+    from untrusted repos. Anything that isn't plain data, such as a variable,
+    a call, a getter or a regex, is reported as `AD005` with its line.
+    Declarations are found only at the top level of the script, never inside
+    a payload string.
   - `extract` prints the diagram as normalized, deterministic JSON.
   - `diff` compares two versions (HTML or JSON) and prints the architectural
     changes as Markdown for a PR: components, modes, source commit, and steps
     per flow. Added parts show their evidence or *(assumed: why)*.
-    `--exit-code` exits `1` when anything changed. `--level=N` sets the
+    `--exit-code` exits `1` when anything changed and `2` when a file can't
+    be read. A broken file is never diffed as "everything removed". JSON
+    specs saved with a BOM or as UTF-16 (Windows PowerShell) are read
+    correctly. Steps are matched on endpoints *and* title, so removing one
+    of two similar calls is reported as exactly that. `--level=N` sets the
     heading depth.
 - `window.archSpec()` in the page returns the same JSON as `spec.js extract`.
+
+### Fixed
+- Mode button labels with inline markup (`<b>Dev</b> env`) lost all but the
+  bare text in the panel badge and announcements. The whole button text minus
+  the hint pill is now used.
+- A step that isn't an object (`null`) no longer makes the self-check throw.
 
 ### Skill & docs
 - **Grounding protocol** in SKILL.md Step 1. When the system is in a repo:
@@ -72,13 +88,15 @@ Diagrams made with 1.5.0 keep working.
   known limits.
 
 ### Tests
-- `tests/spec.test.js` (15 tests, Node only) covers the rule codes, exit
+- `tests/spec.test.js` (22 tests, Node only) covers the rule codes, exit
   codes, deterministic `extract`, and `diff`.
-- `tests/ui.test.js` has 7 new headless tests:
+- `tests/ui.test.js` has 8 new headless tests:
   - hash restore, rewrite and fallback; a clean URL on resize;
   - evidence links and the assumed styling;
   - uncited-evidence warnings;
-  - `archSpec()` equal to `spec.js extract` after a drag and a mode switch.
+  - `archSpec()` equal to `spec.js extract` after a drag and a mode switch,
+    and without `SOURCE`;
+  - a hash change rendering once.
 - The contrast test now also measures the evidence rows.
 - The fixtures moved to `tests/fixture.js`, which adds a grounded variant.
 - `scripts/check.js` checks that `spec.js` lints the raw template with

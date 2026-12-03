@@ -1135,6 +1135,9 @@ const flows = {
                                         // Other tags are stripped at render time (block tags
                                         // unwrap, <script>/<style>/<iframe> are dropped).
 
+             // Keep this object PLAIN DATA — strings, numbers, true/false/null,
+             //   arrays, objects, and `+` between strings. No variables, function
+             //   calls or regexes: references/spec.js reads it without running it.
              // WARNING: in ANY string in this block (desc, title, payload, chips…), write
              //   a closing script tag as <\/script> and an HTML comment opener as <\!-- — a raw
              //   one truncates (or never closes) this script block and blanks the diagram.
@@ -1426,7 +1429,9 @@ function capMode(){ return state.mode.charAt(0).toUpperCase() + state.mode.slice
 function modeText(m){
   const b = modeButtons.find(x=>x.dataset.mode===m);
   if(!b) return String(m || "");
-  const t = Array.from(b.childNodes).filter(n=>n.nodeType===3).map(n=>n.textContent).join(" ").trim();
+  const c = b.cloneNode(true);
+  c.querySelectorAll(".pill").forEach(x=>x.remove());   /* label = everything but the hint pill (inline markup included) */
+  const t = c.textContent.replace(/\s+/g, " ").trim();
   return t || String(m);
 }
 function modeLabel(m){ return modeText(m).toUpperCase(); }
@@ -2056,13 +2061,27 @@ function writeHash(){
 /* Apply a hash (on load or when the viewer edits it); invalid parts are ignored. */
 function applyHash(){
   const h = readHash();
-  if(h.mode && h.mode !== state.mode && MODES.includes(h.mode)) pickMode(h.mode);
-  if(h.flow && h.flow !== state.flow && Object.prototype.hasOwnProperty.call(flows, h.flow)) pickFlow(h.flow);
-  if(h.step !== null && h.step !== state.step && h.step >= 0 && h.step < currentFlow().steps.length && stepPlayable(h.step)){
-    setPlaying(false);
-    state.step = h.step;
-    applyStep();
+  /* resolve the target view first, then render once */
+  let mode = (h.mode && MODES.includes(h.mode)) ? h.mode : state.mode;
+  let flow = (h.flow && Object.prototype.hasOwnProperty.call(flows, h.flow) && flows[h.flow]) ? h.flow : state.flow;
+  const fo = flows[flow] || {};
+  if(fo.onlyMode && (MODES.length === 0 || MODES.includes(fo.onlyMode))) mode = fo.onlyMode;          /* a mode-exclusive flow wins */
+  else if(fo.onlyMode && fo.onlyMode !== mode) flow = fallbackFlowFor(mode) || flow;
+  const viewChanged = mode !== state.mode || flow !== state.flow;
+  if(!viewChanged && (h.step === null || h.step === state.step)) return;
+  setPlaying(false);
+  if(viewChanged){
+    if(mode !== state.mode && MODES.length) pendingNote = `${modeText(mode)} mode. `;
+    state.mode = mode; state.flow = flow;
+    syncPressed(modeButtons, "mode", mode);
+    syncPressed(flowTabs, "flow", flow);
+    applyModeToNodes();
   }
+  const steps = currentFlow().steps;
+  if(h.step !== null && h.step >= 0 && h.step < steps.length && stepPlayable(h.step)) state.step = h.step;
+  else if(viewChanged || !stepPlayable(state.step)) state.step = firstPlayable();
+  if(viewChanged) drawWires();
+  applyStep();
 }
 
 /* ─── normalized spec ───────────────────────────────────────────────
@@ -2075,11 +2094,12 @@ function archSpec(){
   const order = [];
   FLOW_ORDER.concat(Object.keys(flows)).forEach(k=>{ if(!order.includes(k)) order.push(k); });
   const pct = v => { const m = /^(-?[\d.]+)%$/.exec(String(v || "").trim()); return m ? parseFloat(m[1]) : undefined; };
+  const src0 = (typeof SOURCE === "object" && SOURCE) || {};   /* SOURCE may be deleted in a design */
   return JSON.parse(JSON.stringify({
     spec: 1,
     generator: gen ? gen.getAttribute("content") : undefined,
     title: txt(document.title),
-    source: (SOURCE.repo || SOURCE.commit) ? { repo: SOURCE.repo || undefined, commit: SOURCE.commit || undefined } : undefined,
+    source: (src0.repo || src0.commit) ? { repo: src0.repo || undefined, commit: src0.commit || undefined } : undefined,
     modes: MODES.map(m=>({ key: m, label: txt(modeText(m)) })),
     nodes: nodes.map(n=>{
       const part = {}, alt = {};
@@ -2101,10 +2121,10 @@ function archSpec(){
       };
     }),
     flows: order.map(k=>{
-      const f = flows[k] || {};
+      const f = (flows[k] && typeof flows[k] === "object") ? flows[k] : {};
       return {
         key: k, name: f.name, note: f.note || undefined, onlyMode: f.onlyMode || undefined,
-        steps: (Array.isArray(f.steps) ? f.steps : []).map(s=>({
+        steps: (Array.isArray(f.steps) ? f.steps : []).map(s0=>(s0 && typeof s0 === "object") ? s0 : {}).map(s=>({
           from: s.from, to: s.to, title: s.title, route: s.route || undefined,
           src: normRefs(s.src), assumed: normAssumed(s.assumed)
         }))
@@ -2653,6 +2673,7 @@ function validateDiagram(){
     if(!f || !Array.isArray(f.steps) || f.steps.length === 0){ w.push(`flow "${k}" has no steps`); return; }
     if(f.onlyMode && MODES.length && !MODES.includes(f.onlyMode)) w.push(`flow "${k}" onlyMode "${f.onlyMode}" is not a mode button`);
     f.steps.forEach((s,i)=>{
+      if(!s || typeof s !== "object"){ w.push(`flow "${k}" step ${i+1} is not a step object`); return; }
       ["from","to"].forEach(side=>{ if(!nodeById(s[side])) w.push(`flow "${k}" step ${i+1}: ${side} "${s[side]}" is not a node id`); });
       if(!s.title) w.push(`flow "${k}" step ${i+1}: missing title`);
       if(!s.color) w.push(`flow "${k}" step ${i+1}: missing color`);
