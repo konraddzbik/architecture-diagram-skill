@@ -4,6 +4,26 @@ All notable changes to the **architecture-diagram** skill are documented here.
 The format is loosely based on [Keep a Changelog](https://keepachangelog.com/),
 and the project follows [Semantic Versioning](https://semver.org/).
 
+## [1.8.1] — 2026-12-29
+
+Patch release. Diagrams made with 1.8.0 work as they are; regenerate from the
+updated `template.html` to get the fix.
+
+### Fixed
+- **Fullscreen could switch itself off.** Native fullscreen is asynchronous,
+  so an exit the diagram had asked for could arrive after the layout had gone
+  fullscreen again, and the diagram took it for the viewer leaving. In the MCP
+  App this happened when a host answered "inline" and then switched to
+  fullscreen. The diagram now ignores its own exits. If native fullscreen is
+  granted only after the layout has left fullscreen, the diagram leaves it
+  again. The bug dates from before 1.8.0; the season animation made the
+  timing window wider on slow machines.
+
+### Tests
+- `ui.test.js`: a regression test for the late native exit (it fails without
+  the fix). `mcp.test.js`: the display-mode checks poll instead of using a
+  fixed sleep.
+
 ## [1.8.0] — 2026-12-29
 
 Seasonal release. Diagrams pick up a little festive decoration around the
