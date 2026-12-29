@@ -4,6 +4,149 @@ All notable changes to the **architecture-diagram** skill are documented here.
 The format is loosely based on [Keep a Changelog](https://keepachangelog.com/),
 and the project follows [Semantic Versioning](https://semver.org/).
 
+## [1.8.0] — 2026-12-29
+
+Seasonal release. Diagrams pick up a little festive decoration around the
+page, and any flow can now leave the browser as a GIF in one command.
+Diagrams made with 1.7.0 need no regeneration. Regenerate from the updated
+`template.html` to get seasonal themes; new diagrams show decorations inside
+the date windows unless `CONFIG.season = "off"`.
+
+### Added
+- **Seasonal themes.** Christmas, Halloween and New Year, as a decorative
+  layer over the dark/light theme, built only from inline CSS, SVG and canvas:
+  - Christmas: snow and a twinkling garland. Halloween: bats, fireflies and a
+    cobweb with a spider. New Year: rockets, bursts and glitter. The title
+    accent and the eyebrow dot take the season's colours.
+  - Decoration only. Seasons add new `--season-*` tokens and change no
+    existing one, so nodes, wires, packets, the legend and the side panel keep
+    their colours and contrast. Particles stay in the free space around the
+    text, the controls and the panel, and never draw over the diagram. The
+    season sits in `body[data-season]`; `archSpec()`, `spec.js extract`,
+    `diff` and `export` don't see it.
+  - `CONFIG.season` in the template: `"auto"` (the default) shows Halloween
+    24 Oct–1 Nov, Christmas 1–26 Dec and New Year 27 Dec–2 Jan by the
+    viewer's local date, and nothing the rest of the year. `"off"` shows no
+    season and hides the button (for formal or client deliverables), unless
+    a link pins a season with `#season=…`, which also shows the button
+    (`#season=off`, which every capture tool loads, keeps it hidden). A named
+    season shows it whatever the date, unless the viewer has turned seasons
+    off (a remembered "off" wins over it). SKILL.md Step 3 says when to set
+    each.
+  - Viewers cycle auto → off → Christmas → Halloween → New Year with a new
+    toolbar button or `S`; a season the viewer didn't pick (the author's or a
+    link's) turns off with one press, so stopping the motion never runs
+    through the other animations. The button's tooltip names the next
+    setting. A link pins one with `#season=…`, which the shared
+    view keeps until the viewer picks another. A named choice lasts for the
+    current tab (a new tab or window starts without it); "off" is remembered
+    on every diagram, so nobody gets
+    snow in July after a December click.
+  - Still frames with reduced motion. The animation pauses in a background
+    tab and in fullscreen, runs at most 30 fps, and caps the canvas size.
+    Decorations are hidden when printing and in forced-colours mode, and the
+    canvas then stops drawing. Sprites in the still frame are placed clear of
+    the text and controls (left out rather than cut when there is no room).
+  - `window.archSeason({motion})` reports the current state and can freeze
+    the decorations; `record.js` uses it. `archValidate()` warns about an
+    unknown `CONFIG.season` value and treats it as `"auto"`.
+- **Record a flow as a GIF (#31).** A new `references/record.js` plays one
+  flow step by step in headless Chrome and writes a short GIF:
+  - `node record.js architecture.html --flow=<key> -o <key>.gif`, with
+    `--mode`, `--theme`, `--season`, `--view=fullscreen|page`, `--width`,
+    `--fps`, `--step-ms`, `--hold-ms`, `--reduced-motion` and `--max-mb`.
+    An unknown option or an out-of-range value is an error, never a silent
+    default, and so is a season with `--view=fullscreen` (that view hides
+    it). Without `--flow` it records the diagram's start flow. The default
+    output name reduces the flow key to letters, digits, `-` and `_`.
+  - GIF needs only `puppeteer-core` and Chrome, like `screenshot.js`: a
+    built-in encoder (exact palette when the frames use ≤ 255 colours,
+    median cut otherwise, delta frames) writes it, decoding each frame once
+    for every output and the lower-fps retry. ffmpeg, when found
+    (`FFMPEG_PATH` or `PATH`), is used for GIF only with `--encoder=ffmpeg`
+    (a 128-colour dithered palette; on the bundled diagrams its GIFs are
+    15–25% larger). **WebM and MP4 need ffmpeg.** Each output is written to
+    a temporary file and renamed into place when complete, so a failed or
+    oversize run leaves an existing file at the `-o` path untouched.
+  - Steps are driven from Node, not by autoplay. The page stamps when each
+    step was applied, and each stretch between stamps is mapped onto its slot,
+    so every step lasts exactly its time in the GIF even when a slow host
+    applies it late: 600 ms on the first step, `--step-ms` per further step,
+    `--hold-ms` on the last, at most 30 s. Frames come from the CDP screencast and are
+    resampled as they arrive, so memory stays bounded.
+  - It works on older diagrams too. Diagrams from before 1.6.0, which ignore
+    the link, are driven through their flow and mode pickers. A diagram from
+    before 1.4.0 is refused with a clear message.
+  - Exit codes: `0` written, `1` failed, `2` written but the page reported
+    warnings, `3` still over `--max-mb` (default 8) after one retry at a
+    lower fps; the GIF is then not written.
+  - SKILL.md Step 6b: when the user mentions Slack, a PR, a README, a release
+    note or a listing, or asks for a demo or clip, offer one GIF per key flow.
+    Never record unprompted.
+- **AD021.** `spec.js lint` warns when `CONFIG.season` is not one of `auto`,
+  `off`, `christmas`, `halloween`, `newyear`. A `CONFIG` that isn't plain data
+  gives no finding.
+- **`screenshot.js --season=<setting>`.** Captures pin the seasonal theme
+  (default `off`) through the link, so they don't depend on today's date.
+  Diagrams from before 1.8.0 ignore it.
+
+### Changed
+- `scripts/gallery-assets.js` records the README demo with `record.js` (one
+  flow, `--demo-flow=` picks it) and loads thumbnails with `#season=off`.
+  ffmpeg is now optional there.
+- `docs/demo.gif` was regenerated: one flow of the RAG diagram played step by
+  step. The gallery thumbnails were regenerated too.
+
+### Note
+- 1.7.0 diagrams need no regeneration; they have no seasonal themes and
+  `record.js` records them as they are.
+- Viewer choices: a named season lasts for the current tab; "off" persists
+  across sessions and diagrams, and also wins over an author's named season.
+  A `#season=` link overrides both, and `CONFIG.season = "off"`.
+
+### Tests
+- `tests/ui.test.js` covers seasonal themes:
+  - the date windows at their boundaries, and `auto` under a mocked clock;
+  - precedence of link, session, stored "off" and author value, an
+    author-"off" diagram at `#season=off` (no button), the cycle and its
+    one-press off,
+    storage, reloads and the `S` key with its guards;
+  - the link: kept across steps, dropped on a click, `hashchange`;
+  - reduced motion, pausing in a background tab, in fullscreen and with
+    motion off;
+  - no interference with the diagram, for every season against off: layout,
+    hit targets, dragging, `archSpec()`, classes, wires, the panel
+    background;
+  - the contrast test for off and every season in both themes, with the
+    title gradient still clipped to the text;
+  - keep-out zones (no painted pixel inside text or controls, and no sprite
+    sliced at a zone edge in the still frame), header decorations against the
+    text and the eyebrow pill at 320 (long eyebrow)/390/768/1440 px, focus,
+    the phone width, print and forced colours (layer hidden, and no canvas
+    loop or drawing while hidden).
+  - `open()` pins the season once per context and emulates `Europe/Warsaw`.
+- New `tests/record.test.js`:
+  - options, checked without the driver;
+  - the PNG decoder, every filter and colour type;
+  - the GIF encoder, round-tripped through a GIF reader written in the test:
+    exact and median-cut palettes, merged frames, delta rectangles, delays,
+    LZW clear codes, one decode per frame shared by later encodes;
+  - `resample` and `downscale`;
+  - recordings: size, timing, bounded memory, unknown flow, mode mismatch,
+    the raw template (exit 2), an old runtime, a season, a pre-1.8.0 diagram
+    asked for a season (a note, exit 0), WebM/MP4 when ffmpeg
+    is found, the no-ffmpeg fallback, `--encoder=ffmpeg` without ffmpeg
+    (exit 1), the built-in encoder as the GIF default, `--mode` without
+    `--flow` when the first tab is limited to another mode, the start flow
+    as the default, step timing, a season in the fullscreen view (exit 1),
+    a sanitised default file name, the 30 s cap
+    (shorter steps, dropped steps, lower fps), the over-`--max-mb` exit 3
+    leaving an existing file untouched, and `screenshot.js --season`.
+- `tests/spec.test.js` covers AD021, including non-plain `CONFIG` and an
+  unchanged `extract`.
+- `scripts/check.js` checks that the template's `SEASON_SETTINGS` equals
+  `spec.js`'s and that `CONFIG.season` ships as `"auto"`.
+
 ## [1.7.0] — 2026-12-03
 
 Reach release. A diagram can now leave its HTML file, show up inside the chat,

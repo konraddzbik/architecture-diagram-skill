@@ -21,7 +21,7 @@
 > Build click-through, animated system architecture diagrams as a single HTML file. Drop it into a workshop, design review, or onboarding doc and let people **watch the data flow** instead of reading static boxes-and-arrows.
 
 <p align="center">
-  <a href="https://konraddzbik.github.io/architecture-diagram-skill/"><img src="docs/demo.gif" alt="Clicking through a diagram: switching flows, stepping through calls with payloads in the side panel, toggling dev/prod" width="800" /></a><br/>
+  <a href="https://konraddzbik.github.io/architecture-diagram-skill/"><img src="docs/demo.gif" alt="One flow played: the diagram steps through each call, the active wire and its target light up and the side panel shows the payload. Recorded with references/record.js" width="800" /></a><br/>
   <sub><b><a href="https://konraddzbik.github.io/architecture-diagram-skill/">Open the live gallery →</a></b> five real diagrams (RAG, OAuth2, event-driven, CI/CD, multi-agent) you can click through before installing anything.</sub>
 </p>
 
@@ -40,17 +40,19 @@ Each generated diagram includes:
 - **Drag-and-drop nodes** — reposition any tile by dragging (or Shift+Arrows on a focused node); snaps to grid, wires redraw live, moved nodes saved to localStorage
 - **Player controls** — play/pause/step, keyboard shortcuts, visual progress bar, screen-reader announcements
 - **Dark/light theme toggle** — follows your OS preference, switch with one click or press `T` (saved in localStorage)
+- **Seasonal themes** — Christmas, Halloween and New Year decorations (snow and a garland, bats and a cobweb, fireworks) appear around the diagram in their date windows, never over it; nodes, wires and the panel keep their colors. Press `S` or use the season button to cycle auto → off → Christmas → Halloween → New Year (one press turns off a season you didn't pick), link one with `#season=`, or set `CONFIG.season = "off"` for client deliverables
 - **Fullscreen mode** — press `F` to expand the canvas for presentations with the controls, flow tabs and step panel still at hand (below ~1140px wide the panel gives way to a one-line step summary); `Escape` to exit
 - **Grounded in your code** — when drawn from a repo, every component and step cites its `file:lines` at a pinned commit (clickable in the side panel); anything the agent only inferred is marked *assumed* (dashed node with a label, dashed wire with a `?` on its step number, and the reason in the side panel), never passed off as fact
-- **Shareable views** — the URL tracks flow, mode and step (`#flow=checkout&mode=prod&step=3`), so you can link a reviewer straight to one step
+- **Shareable views** — the URL tracks flow, mode and step (`#flow=checkout&mode=prod&step=3`, plus `&season=off` to pin the seasonal theme), so you can link a reviewer straight to one step
 - **Lint, extract & diff without a browser** — `references/spec.js lint` checks a diagram (rule codes + fix hints, so the agent fixes its own output), `extract` prints it as deterministic JSON, `diff` shows what changed in the architecture between two versions as Markdown for a PR
 - **Static copies** — `spec.js export` turns a diagram into Mermaid sequence diagrams (render inline on GitHub, in wikis and PRs) or a `.drawio` file for diagrams.net / Confluence, evidence links included
+- **GIF of a flow** — `references/record.js` plays one flow in headless Chrome and writes a GIF for a PR, a README or Slack ([how](#record-a-flow-as-a-gif))
 - **Inline in chat** — an optional zero-dependency MCP server opens the diagram interactively inside Claude Desktop, VS Code Copilot, ChatGPT, Goose or Cursor ([setup](#show-it-inline-in-chat-mcp-app))
 - **Self-linting** — the page warns in the console about unknown node ids, flows without tabs, and leftover placeholders; `references/screenshot.js` prints the same list and exits non-zero on JavaScript errors (`1`) or lint warnings (`2`)
 
 No build step. No dependencies. One HTML file you can email, host, or open locally.
 
-**What it touches.** The skill writes two files (`architecture.html`, `architecture.md`) and reads only what you point it at. Its Node helpers have no dependencies to install, read only the file they're given and send nothing anywhere: `spec.js` and the MCP server parse a diagram without executing it, `screenshot.js` opens it in headless Chrome for a preview, and the MCP view runs it in the chat host's sandboxed frame (open only diagrams you trust there, as with any HTML). The generated page makes one request, to Google Fonts (optional), and a Content Security Policy blocks everything else. Changes are in the [CHANGELOG](CHANGELOG.md).
+**What it touches.** The skill writes two files (`architecture.html`, `architecture.md`) and reads only what you point it at. Its Node helpers have no dependencies to install, read only the file they're given and send nothing anywhere: `spec.js` and the MCP server parse a diagram without executing it, `screenshot.js` opens it in headless Chrome for a preview, `record.js` plays one flow there and writes a GIF, and the MCP view runs it in the chat host's sandboxed frame (open only diagrams you trust there, as with any HTML). The generated page makes one request, to Google Fonts (optional), and a Content Security Policy blocks everything else. Changes are in the [CHANGELOG](CHANGELOG.md).
 
 Battle-tested on a public RAG workshop (Eskadra Bielik) and several internal design reviews.
 
@@ -253,6 +255,19 @@ It reads only `.html` files (up to 5 MB) inside the allowed folders: those liste
 
 Other clients take the same `command` + `args`. The diagram renders inline in hosts that support MCP Apps — Claude Desktop, VS Code GitHub Copilot, ChatGPT, Goose, Cursor. Claude Code, Gemini CLI and other terminal clients get the text summary and lint tool; open the HTML file in a browser there. (claude.ai custom connectors need a remote HTTP server; this one speaks stdio only.)
 
+### Record a flow as a GIF
+
+`skills/architecture-diagram/references/record.js` plays one flow step by step in headless Chrome and writes a short GIF — for a pull request, a README, a release note or Slack. It needs `puppeteer-core` and Chrome, like `screenshot.js`. **GIF needs nothing else** (there is a built-in encoder); **WebM and MP4 need [ffmpeg](https://ffmpeg.org/)**. GIFs use the built-in encoder (exact colours, smaller files) unless you pass `--encoder=ffmpeg`.
+
+```bash
+npm i --prefix /tmp/arch-shot puppeteer-core
+NODE_PATH=/tmp/arch-shot/node_modules node skills/architecture-diagram/references/record.js architecture.html --flow=checkout -o checkout.gif
+# light theme, also a WebM (needs ffmpeg):
+NODE_PATH=/tmp/arch-shot/node_modules node skills/architecture-diagram/references/record.js architecture.html --flow=checkout --theme=light -o checkout.gif -o checkout.webm
+```
+
+Defaults: the diagram's start flow in its start mode, dark theme, seasonal theme off, fullscreen layout, 960 px wide, 12 fps, 1.6 s per step, at most 30 s and 8 MB. Exit codes: `0` written, `1` failed, `2` written but the diagram reported warnings, `3` still too large (lower `--fps`, `--width` or `--step-ms`). Every option is listed in [`references/validation.md`](skills/architecture-diagram/references/validation.md). The GIF at the top of this page was made this way, by `scripts/gallery-assets.js`. Ask the agent for "a GIF of the login flow for the PR" and it runs this for you.
+
 ---
 
 ## Try it
@@ -301,11 +316,13 @@ architecture-diagram-skill/
 │   └── plugin.json                   # Plugin metadata
 ├── .github/workflows/ci.yml          # Runs scripts/check.js and the headless UI tests on every push / PR
 ├── scripts/
-│   └── check.js                      # Dependency-free integrity checks (versions, examples, template)
+│   ├── check.js                      # Dependency-free integrity checks (versions, examples, template)
+│   └── gallery-assets.js             # Rebuilds the gallery thumbnails and docs/demo.gif (uses record.js)
 ├── docs/                             # GitHub Pages: the live gallery (docs/gallery/*.html) and the demo GIF
 ├── tests/
 │   ├── spec.test.js, export.test.js  # spec.js lint / extract / diff / export (Node only)
 │   ├── mcp.test.js                   # MCP server + its view in a mock host
+│   ├── record.test.js                # record.js: options, PNG decoder, GIF encoder, recordings
 │   └── ui.test.js                    # Headless-Chrome UI regression tests (puppeteer-core, see tests/README.md)
 ├── evals/                            # Behavioral evals for `claude plugin eval` (see evals/README.md)
 ├── skills/
@@ -328,7 +345,8 @@ architecture-diagram-skill/
 │           ├── component-library.md      # Copy-paste node snippets
 │           ├── validation.md             # How to check a generated diagram (lint codes, diff, screenshots, console)
 │           ├── spec.js                   # Zero-dependency lint / extract / diff / export (Mermaid, draw.io)
-│           └── screenshot.js             # Optional puppeteer-based layout spot-check (prints lint warnings)
+│           ├── screenshot.js             # Optional puppeteer-based layout spot-check (prints lint warnings)
+│           └── record.js                 # Optional: record one flow as a GIF (WebM/MP4 with ffmpeg)
 ├── CHANGELOG.md
 ├── README.md
 ├── LICENSE
@@ -354,6 +372,7 @@ Dark theme:
 - **Light or dark theme:** every diagram ships with a built-in toggle (moon/sun icon, or press `T`). The preference is saved in localStorage. To make light the default, ask Claude to add `class="light"` to the `<body>` tag.
 - **Rearrange nodes:** drag any node (mouse/pen) or focus it and press Shift+Arrows. Positions snap to a 48px lattice; the nodes you moved are saved to localStorage (keyed per diagram), the rest follow the file. Press `R` to reset to original positions. On touch screens nodes are tap-to-jump so the page keeps scrolling.
 - **Fullscreen presentations:** press `F` to expand the canvas full-screen; the mode toggle, flow tabs and the step panel stay on screen (on screens narrower than ~1140px the panel is hidden and a one-line step summary takes its place). Press `Escape` to exit.
+- **Seasonal themes:** in their date windows (Halloween 24 Oct–1 Nov, Christmas 1–26 Dec, New Year 27 Dec–2 Jan, viewer's local date) a diagram shows a few decorations around the page. Press `S` or click the season button to cycle auto → off → Christmas → Halloween → New Year (a season the viewer didn't pick, the author's or a link's, turns off with one press); a named choice lasts for the current tab and "off" is remembered (it also wins over a named season the author set). Ask Claude to set `CONFIG.season = "off"` for a formal or client deliverable (the button disappears too; only a link with `#season=…` can still show a season), or to a named season to show it whatever the date. Decorations stay still with reduced motion and are never printed.
 - **Keyboard shortcuts off:** click "shortcuts on" under the flow tabs to disable the single-key shortcuts (remembered per browser).
 - **Restyle to your brand:** point Claude at `assets/css-tokens.css` and ask it to swap the palette. The tokens are standalone — splice them into the template and you're done.
 - **Node roles:** seven color-coded roles are built in — `user`, `orch` (API / Service), `compute`, `embed`, `vector`, `seed` and `ext` (External: Stripe, Twilio, SaaS, hosted IdPs). Roles are color groups; the legend labels say what each color means in your diagram. An eighth role needs a `--c-<role>` variable in both the dark `:root` and `body.light` blocks, a `.node[data-role="<role>"]` rule, an arrowhead (`ahMap` entry + `<marker>`) and a legend item — rarely worth it, since more colors make the legend hard to read.

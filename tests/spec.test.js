@@ -258,3 +258,51 @@ describe("spec.js hostile-input limits (review C)", ()=>{
   });
 });
 
+
+describe("spec.js CONFIG.season (AD021)", ()=>{
+  /* Set CONFIG.season to the raw JS text `v`. Works on the template before and after
+     it carries a `season:` entry (only the CONFIG literal is touched). */
+  const withSeason = (html, v) => html.includes('season: "auto"')
+    ? sub(html, 'season: "auto"', "season: " + v)
+    : sub(html, 'fallbackFlow: "flow_a"\n};', 'fallbackFlow: "flow_a",\n  season: ' + v + "\n};");
+  test("SEASON_SETTINGS is exported", ()=>{
+    assert.deepEqual(SPEC.SEASON_SETTINGS, ["auto", "off", "christmas", "halloween", "newyear"]);
+  });
+  test("a value that is not a seasonal theme is AD021 (strings and non-strings), never AD015", ()=>{
+    for(const [v, shown] of [['"xmas"', "xmas"], ["true", "true"], ["1", "1"], ['""', ""], ['"Christmas"', "Christmas"]]){
+      const f = SPEC.lint(withSeason(FIXTURE, v));
+      const hit = f.filter(x => x.code === "AD021");
+      assert.equal(hit.length, 1, v + " → " + JSON.stringify(f));
+      assert.equal(hit[0].severity, "warning");
+      assert.equal(hit[0].message, `CONFIG.season "${shown}" is not a seasonal theme`);
+      assert.equal(hit[0].hint, "use one of auto, off, christmas, halloween, newyear");
+      assert.ok(!f.some(x => x.code === "AD015"), v + " gave AD015");
+    }
+  });
+  test("every seasonal theme lints clean; the template and fixture lint clean as shipped", ()=>{
+    for(const v of SPEC.SEASON_SETTINGS) assert.deepEqual(codes(withSeason(FIXTURE, JSON.stringify(v))).filter(c => c !== "AD050"), [], v);
+    assert.ok(!codes(TEMPLATE).includes("AD021"));
+    assert.ok(!codes(FIXTURE).includes("AD021"));
+  });
+  test("lint CLI exits 2 on AD021", ()=>{
+    const r = run("lint", tmp("s.html", withSeason(GROUNDED, '"xmas"')), "--json");
+    assert.equal(r.status, 2);
+    assert.deepEqual(JSON.parse(r.stdout).findings.map(f => f.code), ["AD021"]);
+  });
+  test("a CONFIG that is not plain data gives no AD021, no AD005 and no crash", ()=>{
+    for(const v of ["foo()", "SEASONS[0]", "`x${1}`", "() => 1"]){
+      const c = codes(withSeason(FIXTURE, v));
+      assert.ok(!c.includes("AD021") && !c.includes("AD005"), v + " → " + c);
+    }
+    const unclosed = sub(FIXTURE, 'fallbackFlow: "flow_a"', 'fallbackFlow: { x: "flow_a"');
+    assert.doesNotThrow(()=>SPEC.lint(unclosed));
+  });
+  test("extract has no season and is unchanged by it", ()=>{
+    const base = run("extract", tmp("a.html", FIXTURE));
+    const xmas = run("extract", tmp("b.html", withSeason(FIXTURE, '"halloween"')));
+    assert.equal(base.status, 0);
+    assert.equal(xmas.stdout, base.stdout);
+    assert.doesNotMatch(base.stdout, /season/i);
+    assert.equal(SPEC.parseHtml(withSeason(FIXTURE, '"halloween"')).config.season, "halloween");
+  });
+});

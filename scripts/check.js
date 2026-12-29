@@ -16,6 +16,8 @@
  *   - template.html: the inline <script> parses, no unescaped </script> or raw <!-- inside it,
  *     every .flowtab has a flows entry and vice versa, every step references a node
  *     and a defined color var, every role has a --c-<role> color and a legend entry
+ *   - seasonal themes: the template's `const SEASON_SETTINGS = [...]` line equals
+ *     spec.js SEASON_SETTINGS (AD021), and the template's CONFIG.season is "auto"
  *   - css-tokens.css :root and light blocks match the template's :root / body.light
  *   - marketplace.json / plugin.json are valid and point at an existing skill dir
  * Exits 1 on any failure.
@@ -130,6 +132,26 @@ else {
         });
       }
     }
+  }
+
+  // Seasonal themes: the runtime's value list must match spec.js (AD021), and the
+  // template ships with the date-driven default.
+  const seasonLine = /^[ \t]*const SEASON_SETTINGS = (\[[^\n\]]*\]);$/m.exec(js);
+  if (!seasonLine) fail('template.html: could not locate the `const SEASON_SETTINGS = [...];` line');
+  else {
+    let tplSeasons;
+    try { tplSeasons = vm.runInNewContext(`(${seasonLine[1]})`); } catch (e) { fail(`SEASON_SETTINGS does not evaluate: ${e.message}`); }
+    try {
+      const specSeasons = require(path.join(SKILL, 'references/spec.js')).SEASON_SETTINGS;
+      if (tplSeasons && JSON.stringify(tplSeasons) !== JSON.stringify(specSeasons)) fail(`template.html SEASON_SETTINGS ${JSON.stringify(tplSeasons)} != spec.js SEASON_SETTINGS ${JSON.stringify(specSeasons)}`);
+    } catch (e) { fail(`references/spec.js does not load: ${e.message}`); }
+  }
+  const configSrc = /const CONFIG = (\{[\s\S]*?\n\});/.exec(js);
+  if (!configSrc) fail('template.html: could not locate `const CONFIG = {...};`');
+  else {
+    let config;
+    try { config = vm.runInNewContext(`(${configSrc[1]})`); } catch (e) { fail(`CONFIG object does not evaluate: ${e.message}`); }
+    if (config && config.season !== 'auto') fail(`template.html CONFIG.season is ${JSON.stringify(config.season)}, expected "auto"`);
   }
 }
 

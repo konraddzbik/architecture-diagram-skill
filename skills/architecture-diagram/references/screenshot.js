@@ -10,7 +10,11 @@
  *   2. Have a Chrome/Chromium binary available. Auto-detected on macOS, Linux and
  *      Windows, or point to one explicitly:
  *        PUPPETEER_EXECUTABLE_PATH=/path/to/chrome node screenshot.js architecture.html
- *   3. Run:  node <skill-dir>/references/screenshot.js <path-to-architecture.html> [output-dir]
+ *   3. Run:  node <skill-dir>/references/screenshot.js <path-to-architecture.html> [output-dir] [--season=<setting>]
+ *
+ * --season=off|auto|christmas|halloween|newyear (default off) pins the seasonal
+ * theme through the link (#season=…), so captures don't depend on today's date.
+ * Diagrams from before v1.8.0 have no seasonal themes and ignore it.
  *
  * It captures:
  *   - default mode + first flow
@@ -41,6 +45,23 @@ const os = require('os');
 const path = require('path');
 const { createRequire } = require('module');
 const { pathToFileURL } = require('url');
+
+// Options are parsed before the driver is loaded, so a bad flag fails fast.
+const SEASONS = ['off', 'auto', 'christmas', 'halloween', 'newyear'];
+let season = 'off';
+const positional = [];
+for (const a of process.argv.slice(2)) {
+  if (a.startsWith('--season=')) {
+    season = a.slice('--season='.length);
+    if (!SEASONS.includes(season)) {
+      console.error(`--season must be one of ${SEASONS.join(', ')}, got "${season}"`);
+      process.exit(1);
+    }
+  } else if (a.startsWith('--')) {
+    console.error(`Unknown option ${a}\nUsage: node screenshot.js <path-to-architecture.html> [output-dir] [--season=off|auto|christmas|halloween|newyear]`);
+    process.exit(1);
+  } else positional.push(a);
+}
 
 // Resolve the driver from the cwd first (where the user installed it), then
 // from this script's own location / NODE_PATH.
@@ -115,9 +136,9 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 // ── main ───────────────────────────────────────────────────────────────────
 (async () => {
-  const htmlPath = process.argv[2];
+  const htmlPath = positional[0];
   if (!htmlPath) {
-    console.error('Usage: node screenshot.js <path-to-architecture.html> [output-dir]');
+    console.error('Usage: node screenshot.js <path-to-architecture.html> [output-dir] [--season=off|auto|christmas|halloween|newyear]');
     process.exit(1);
   }
   const abs = path.resolve(htmlPath);
@@ -125,7 +146,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     console.error(`File not found: ${abs}`);
     process.exit(1);
   }
-  const outDir = path.resolve(process.argv[3] || path.dirname(abs));
+  const outDir = path.resolve(positional[1] || path.dirname(abs));
   fs.mkdirSync(outDir, { recursive: true });
 
   const chrome = findChrome();
@@ -147,7 +168,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   });
 
   await page.setViewport({ width: 1480, height: 920, deviceScaleFactor: 2 });
-  await page.goto(pathToFileURL(abs).href, { waitUntil: 'load' });
+  await page.goto(`${pathToFileURL(abs).href}#season=${season}`, { waitUntil: 'load' });
   await sleep(1200); // let fonts + first paint settle
 
   // discover modes and flows from the DOM

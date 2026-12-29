@@ -409,7 +409,7 @@ function parseHtml(html){
   const out = {
     title: titleM ? collapse(decode(titleM[1])) : "",
     generator: genM ? attrs(genM[0].slice(5, -1)).content : undefined,
-    modes: [], tabs: [], nodes: [], flows: null, state: null, source: null, broken: [],
+    modes: [], tabs: [], nodes: [], flows: null, state: null, source: null, config: null, broken: [],
     cssVars: new Set(Array.from(styleText.matchAll(/(--[A-Za-z0-9_-]+)\s*:/g)).map(x=>x[1])),
     roleRules: new Set(Array.from(styleText.matchAll(/\.node\[data-role="([^"]+)"\]/g)).map(x=>x[1])),
     markupText: textOf(markup.replace(/^[\s\S]*?<body\b[^>]*>/i, "")) + " " + collapse(decode(tailText)),
@@ -481,6 +481,13 @@ function parseHtml(html){
                          : "fix it — the whole page script fails to run", e.at !== undefined ? where(e.at) : undefined);
     }
   }
+  /* CONFIG is read for lint only (AD021). It may hold anything an author wrote,
+     so a CONFIG that is not plain data gets no finding: the page reports it at runtime. */
+  const cfg = findDecl(masked, "CONFIG");
+  if(cfg && cfg.end > 0){
+    try{ const c = parseData(main.text, cfg.start, cfg.end, () => { throw new DataError("${…} runs as code"); }); if(c && typeof c === "object" && !Array.isArray(c)) out.config = c; }
+    catch(e){ /* not plain data: no finding */ }
+  }
   checkTypes(out);
   return out;
 }
@@ -540,6 +547,9 @@ function buildSpec(p, full){
 }
 
 /* ─── lint ──────────────────────────────────────────────────────────── */
+/* CONFIG.season values — the same array as SEASON_SETTINGS in assets/template.html
+   (scripts/check.js keeps them equal). */
+const SEASON_SETTINGS = ["auto", "off", "christmas", "halloween", "newyear"];
 const KNOWN_ROLES = ["user", "orch", "compute", "embed", "vector", "seed", "ext"];
 const PLACEHOLDER = /\{\{[A-Z][A-Z0-9_]*\}\}/;
 /* Nominal tile size in % of a 1280px-laptop stage (150×~122px on ~730×460px). */
@@ -665,6 +675,10 @@ function lint(html){
   if(p.state){
     if(modes.length && p.state.mode !== undefined && !modes.includes(p.state.mode)) add("warning", "AD019", `state.mode "${p.state.mode}" is not a mode button`, `use one of ${modes.join(", ")}`);
     if(flows && p.state.flow !== undefined && !Object.prototype.hasOwnProperty.call(flows, p.state.flow)) add("warning", "AD019", `state.flow "${p.state.flow}" is not a flow key`, "use the key of the first flow tab");
+  }
+  if(p.config && p.config.season !== undefined && !SEASON_SETTINGS.includes(p.config.season)){
+    let shown; try{ shown = typeof p.config.season === "string" ? p.config.season : JSON.stringify(p.config.season); }catch(e){ shown = String(p.config.season); }
+    add("warning", "AD021", `CONFIG.season "${shown}" is not a seasonal theme`, "use one of " + SEASON_SETTINGS.join(", "));
   }
   const rank = { error: 0, warning: 1, info: 2 };
   return p.findings.slice().sort((a, b) => rank[a.severity] - rank[b.severity]);
@@ -997,4 +1011,4 @@ function main(argv){
 }
 
 if(require.main === module) process.exitCode = main(process.argv.slice(2));
-module.exports = { parseHtml, buildSpec, lint, diffSpecs, parseData, maskScript, findDecl, toMermaid, toDrawio, main };
+module.exports = { parseHtml, buildSpec, lint, diffSpecs, parseData, maskScript, findDecl, toMermaid, toDrawio, main, SEASON_SETTINGS };
