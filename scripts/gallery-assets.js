@@ -3,8 +3,8 @@
      docs/gallery/<name>.png   card thumbnail for docs/index.html
      docs/demo.gif             README demo: one flow of one diagram, played step by step
                                (recorded with skills/architecture-diagram/references/record.js)
-   Needs puppeteer-core + Chrome (as tests/README.md). ffmpeg is optional: record.js
-   uses it for the GIF when it is on PATH (or FFMPEG_PATH), else its built-in encoder.
+   Needs puppeteer-core + Chrome (as tests/README.md). ffmpeg is not needed: record.js
+   writes the GIF with its built-in encoder.
      NODE_PATH=/tmp/pptr/node_modules node scripts/gallery-assets.js [--demo=name] [--demo-flow=key] [--no-gif]
    Seasonal themes are pinned off (#season=off), so the assets don't depend on the date.
    Not run by CI: the outputs are committed. */

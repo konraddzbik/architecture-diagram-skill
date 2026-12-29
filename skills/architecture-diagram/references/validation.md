@@ -123,17 +123,17 @@ Not a check, but it uses the same driver and browser. Only when the user wants a
 NODE_PATH=/tmp/arch-shot/node_modules node <skill-dir>/references/record.js architecture.html --flow=ask -o ask.gif
 ```
 
-It plays one flow step by step (600 ms on the first step, `--step-ms` per further step, `--hold-ms` on the last; at most 30 s) and writes the result. GIF needs nothing else — there is a built-in encoder. `.webm` and `.mp4` need ffmpeg (`FFMPEG_PATH`, or `ffmpeg` on `PATH`), which is also used for GIF when present because its files are smaller.
+It plays one flow step by step (600 ms on the first step, `--step-ms` per further step, `--hold-ms` on the last; at most 30 s) and writes the result. GIF needs nothing else — there is a built-in encoder. `.webm` and `.mp4` need ffmpeg (`FFMPEG_PATH`, or `ffmpeg` on `PATH`). GIFs use the built-in encoder unless `--encoder=ffmpeg` is given (ffmpeg dithers to 128 colours and its GIFs came out larger on the bundled diagrams). Each output goes to a temporary file first and is renamed into place only when complete.
 
 | Option | Default | |
 |---|---|---|
-| `--flow=<key>`, `--mode=<key>` | first flow tab, start mode | an unknown key, or a mode-exclusive flow in another mode, exits `1` |
+| `--flow=<key>`, `--mode=<key>` | first flow tab that plays in the mode, start mode | an unknown key, or a mode-exclusive `--flow` in another `--mode`, exits `1` |
 | `--theme=dark\|light` | `dark` | |
 | `--season=off\|auto\|christmas\|halloween\|newyear` | `off` | `--season-motion` animates it (default: its still frame, smaller files) |
 | `--view=fullscreen\|page` | `fullscreen`, or `page` with a season | |
-| `--width=480–1600`, `--viewport=WxH` | `960`, `1280x800` | |
+| `--width=480–1600`, `--viewport=WxH` (W 1140–1920, H 600–1400) | `960`; `1280x800` in fullscreen view, 1280 × the page height down to the diagram (clamped to 600–1400) in page view | |
 | `--fps=1–20`, `--step-ms=400–5000`, `--hold-ms=0–5000` | `12`, `1600`, `1200` | |
-| `--encoder=auto\|js\|ffmpeg`, `--max-mb=1–50` | `auto`, `8` | GIF only |
+| `--encoder=auto\|js\|ffmpeg`, `--max-mb=1–50` | `auto`, `8` | GIF only; `auto` = `js` (built-in); `--encoder=ffmpeg` without ffmpeg exits `1` |
 | `-o <file>` / `--out=<file>` | `<name>-<flow>.gif` next to the HTML | repeatable; `.gif`, `.webm`, `.mp4` |
 | `--reduced-motion`, `-q`, `-h` | | |
 
@@ -142,9 +142,9 @@ An unknown option or an out-of-range value exits `1`; nothing falls back silentl
 | Exit | Meaning |
 |---|---|
 | `0` | Written, clean |
-| `1` | Failed: bad options, no driver/browser/file, the diagram script did not run, a page error, unknown flow or mode, a diagram too old to drive (pre-1.4 runtime), WebM/MP4 without ffmpeg, ffmpeg failed |
+| `1` | Failed: bad options, no driver/browser/file, the diagram script did not run, a page error, unknown flow or mode, a diagram too old to drive (pre-1.4 runtime), WebM/MP4 or `--encoder=ffmpeg` without ffmpeg, ffmpeg failed |
 | `2` | Written, but the page's integrity check reported warnings — fix them (as for `screenshot.js`) |
-| `3` | The GIF stayed over `--max-mb` after one retry at a lower fps and was deleted — lower `--fps`, `--width` or `--step-ms` |
+| `3` | The GIF stayed over `--max-mb` after one retry at a lower fps and was not written (a file already at the `-o` path is left as it was) — lower `--fps`, `--width` or `--step-ms` |
 
 ---
 

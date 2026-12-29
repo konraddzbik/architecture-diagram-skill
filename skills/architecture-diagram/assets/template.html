@@ -1476,8 +1476,10 @@ const CONFIG = {
   // season button or S; a link can pin it with #season=… .
   //   "auto"  — Halloween 24 Oct–1 Nov, Christmas 1–26 Dec, New Year 27 Dec–2 Jan
   //             (viewer's local date), nothing the rest of the year
-  //   "off"   — never, and the season button is hidden (formal / client deliverables)
-  //   "christmas" | "halloween" | "newyear" — always that season
+  //   "off"   — none, and the season button is hidden (formal / client deliverables);
+  //             only a link with #season=… can still show one
+  //   "christmas" | "halloween" | "newyear" — that season whatever the date
+  //             (a viewer who turned seasons off keeps them off)
   season: "auto"
 };
 
@@ -2389,6 +2391,10 @@ const season = {
   colors:null, parts:null, still:null, stillKey:""
 };
 let seasonPin = null;   /* a valid #season= value, or null */
+/* forced colours and print hide the layer in CSS: no loop and no drawing then */
+const forcedColors = (()=>{ try{ return window.matchMedia("(forced-colors: active)"); }catch(e){ return { matches:false }; } })();
+let seasonPrinting = false;
+function seasonCssHidden(){ return !!forcedColors.matches || seasonPrinting; }
 
 function seasonForDate(d){
   const m = d.getMonth(), day = d.getDate();
@@ -2477,12 +2483,20 @@ function seasonSync(){
   if(!season.ready || !seasonLayer) return;
   const active = season.active;
   seasonLayer.hidden = !active;
-  const animate = !!(active && seasonCtx && !document.hidden && !document.body.classList.contains("is-fullscreen") &&
+  const cssHidden = seasonCssHidden();
+  const animate = !!(active && seasonCtx && !cssHidden && !document.hidden && !document.body.classList.contains("is-fullscreen") &&
                      !reducedMotion.matches && season.motion !== false);
   if(animate && !season.running){ season.running = true; season.last = 0; season.raf = requestAnimationFrame(seasonFrame); }
   else if(!animate && season.running){ season.running = false; cancelAnimationFrame(season.raf); season.raf = 0; }
   season.dirty = true;
   if(!active){ seasonClear(); season.parts = null; season.still = null; season.stillKey = ""; return; }
+  if(cssHidden){
+    /* nothing is visible: drop the backing store too (re-sized on the next measure) */
+    seasonClear();
+    if(seasonCanvas && (seasonCanvas.width > 1 || seasonCanvas.height > 1)){ seasonCanvas.width = 1; seasonCanvas.height = 1; }
+    season.stillKey = "";
+    return;
+  }
   if(!animate) seasonPaintStill();
 }
 /* Layout changed (resize, scroll, reflow): re-measure on the next frame. */
@@ -2501,7 +2515,7 @@ function seasonInvalidate(){
    header band stays usable) and the boxes of controls, tabs, panel and diagram,
    each inflated by 8px. Particles are drawn, then these are cleared. */
 const SEASON_TEXT_SEL = "header .eyebrow, header h1, header .sub, .scenario-note";
-const SEASON_BOX_SEL = ".legend .item, .modepick, .ctl-actions, .flowtab, aside, .season-deco, main .canvas";
+const SEASON_BOX_SEL = "header .eyebrow, .legend .item, .modepick, .ctl-actions, .flowtab, aside, .season-deco, main .canvas";
 function seasonMeasure(){
   season.dirty = false;
   if(!seasonCanvas) return;
@@ -2535,14 +2549,21 @@ function seasonRand(seed){
   let a = seed >>> 0;
   return ()=>{ a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
 }
-/* A random point in [0,W] × [y0,y1], preferably outside every keep-out zone. */
-function seasonFree(R, y0, y1, pad){
+/* Does the box centred on (x, y) with half-size hx × hy stay clear of every keep-out
+   zone, with a 3px gap (so anti-aliased edges never reach the zone's border)? */
+function seasonBoxFree(x, y, hx, hy){
+  hx += 3; hy += 3;
+  return !season.rects.some(r=>x + hx > r[0] && x - hx < r[0] + r[2] && y + hy > r[1] && y - hy < r[1] + r[3]);
+}
+/* A random point in [0,W] × [y0,y1] whose sprite box (half-size hx × hy) is
+   preferably outside every keep-out zone; ok says whether one was found. */
+function seasonFree(R, y0, y1, hx, hy = hx){
   let x = 0, y = 0;
-  for(let i = 0; i < 12; i++){
+  for(let i = 0; i < 24; i++){
     x = R() * season.W; y = y0 + R() * (y1 - y0);
-    if(!season.rects.some(r=>x > r[0] - pad && x < r[0] + r[2] + pad && y > r[1] - pad && y < r[1] + r[3] + pad)) break;
+    if(seasonBoxFree(x, y, hx, hy)) return { x, y, ok:true };
   }
-  return { x, y };
+  return { x, y, ok:false };
 }
 function seasonDraw(fx, parts){
   const ctx = seasonCtx, d = season.dpr;
@@ -2554,7 +2575,7 @@ function seasonDraw(fx, parts){
 }
 /* Reduced motion, motion off, a hidden tab or fullscreen: one static frame, no loop. */
 function seasonPaintStill(){
-  if(!seasonCtx || !season.active || !SEASON_FX[season.active]) return;
+  if(!seasonCtx || !season.active || !SEASON_FX[season.active] || seasonCssHidden()) return;
   if(season.dirty) seasonMeasure();
   const fx = SEASON_FX[season.active];
   const key = season.active + "|" + season.W + "x" + season.H;
@@ -2587,7 +2608,8 @@ const SEASON_FX = {
       const flakes = [];
       for(let i = 0; i < n; i++){
         const r = 0.8 + Math.pow(R(), 1.7) * 1.8;
-        const p = seasonFree(R, 0, H, 4);
+        const p = seasonFree(R, 0, H, r * 2.2 + 1);   /* a crystal's arms reach 2.2 r */
+        if(still && !p.ok) continue;
         flakes.push({ x:p.x, y:p.y, r, v: 12 + (r - 0.8) / 1.8 * 28, a: 0.35 + R() * 0.5,
                       amp: 6 + R() * 14, w: 0.25 + R() * 0.5, ph: R() * TAU, crystal: r > 2.1 && R() < 0.6 });
       }
@@ -2610,6 +2632,7 @@ const SEASON_FX = {
       ctx.lineWidth = 1; ctx.lineCap = "round";
       s.flakes.forEach(f=>{
         const x = s.still ? f.x : f.x + Math.sin(t * f.w + f.ph) * f.amp, y = f.y;
+        if(s.still && !seasonBoxFree(x, y, (f.crystal ? f.r * 2.2 : f.r) + 1, (f.crystal ? f.r * 2.2 : f.r) + 1)) return;   /* skipped, not sliced */
         ctx.globalAlpha = f.a;
         if(f.crystal){
           const L = f.r * 2.2;
@@ -2623,19 +2646,34 @@ const SEASON_FX = {
   },
   /* bats flying arcs in the top 40%, and fireflies */
   halloween: {
+    /* half-size of a bat's drawn box (path ±11 × −6…3.2, scaled by size, ×1.4 vertically) */
+    half(b){ return [11 * b.size + 1, 6 * b.size * 1.4 + 1]; },
+    y(b){ return b.y0 + Math.sin(b.x * b.k + b.ph) * b.amp; },
     bat(R, s, fromEdge){
       const W = season.W, H = season.H;
-      const p = seasonFree(R, H * 0.05, H * 0.4, 24);
       const dir = R() < 0.5 ? -1 : 1;
-      return { x: fromEdge ? (dir > 0 ? -30 : W + 30) : p.x, y0: p.y, dir, v: 30 + R() * 30, amp: 8 + R() * 18,
-               k: 0.004 + R() * 0.006, ph: R() * TAU, size: 1.1 + R() * 0.7, flap: 7 + R() * 4, fp: R() * TAU };
+      const b = { x: 0, y0: 0, dir, v: 30 + R() * 30, amp: 8 + R() * 18,
+                  k: 0.004 + R() * 0.006, ph: R() * TAU, size: 1.1 + R() * 0.7, flap: 7 + R() * 4, fp: R() * TAU };
+      const [hx, hy] = this.half(b);
+      /* place by the drawn position (y0 plus the arc), clear of zones and, in the
+         still frame, of the other bats; a still bat with no free spot is left out */
+      let ok = false;
+      for(let i = 0; i < 24 && !ok; i++){
+        b.x = R() * W; b.y0 = H * 0.05 + R() * H * 0.35;
+        const y = this.y(b);
+        ok = seasonBoxFree(b.x, y, hx, hy) &&
+             !(s.still && s.bats.some(o=>{ const [ox, oy] = this.half(o); return Math.abs(o.x - b.x) < hx + ox + 4 && Math.abs(this.y(o) - y) < hy + oy + 4; }));
+      }
+      if(fromEdge) b.x = dir > 0 ? -30 : W + 30;
+      else if(s.still && !ok) return null;
+      return b;
     },
     make(R, still){
       const W = season.W, H = season.H;
       const n = still ? 6 : Math.max(5, Math.min(8, Math.round(W / 240)));
       const s = { kind:"halloween", still, R, bats:[], flies:[] };
-      for(let i = 0; i < n; i++) s.bats.push(this.bat(R, s, false));
-      for(let i = 0; i < 14; i++){ const p = seasonFree(R, H * 0.04, H * 0.96, 8); s.flies.push({ x:p.x, y:p.y, ph: R() * TAU, w: 1.2 + R() * 1.6, dx: (R() - 0.5) * 12, dy: (R() - 0.5) * 8 }); }
+      for(let i = 0; i < n; i++){ const b = this.bat(R, s, false); if(b) s.bats.push(b); }
+      for(let i = 0; i < 14; i++){ const p = seasonFree(R, H * 0.04, H * 0.96, 5); if(still && !p.ok) continue; s.flies.push({ x:p.x, y:p.y, ph: R() * TAU, w: 1.2 + R() * 1.6, dx: (R() - 0.5) * 12, dy: (R() - 0.5) * 8 }); }
       return s;
     },
     step(s, dt){
@@ -2655,13 +2693,15 @@ const SEASON_FX = {
         ctx.fillStyle = c[3] || "#888";
         ctx.globalAlpha = 1;
         s.bats.forEach(b=>{
-          const y = b.y0 + Math.sin(b.x * b.k + b.ph) * b.amp;
+          const y = this.y(b);
+          if(s.still){ const [hx, hy] = this.half(b); if(!seasonBoxFree(b.x, y, hx, hy)) return; }
           const flap = s.still ? 1 : 0.55 + 0.6 * Math.abs(Math.sin(t * b.flap + b.fp));   /* wing beat */
           ctx.save(); ctx.translate(b.x, y); ctx.scale(b.size, b.size * flap * 1.4); ctx.fill(SEASON_BAT); ctx.restore();
         });
       }
       ctx.fillStyle = c[2] || "#9be15d";
       s.flies.forEach(f=>{
+        if(s.still && !seasonBoxFree(f.x, f.y, 5, 5)) return;
         const a = s.still ? 0.75 : 0.2 + 0.7 * (0.5 + 0.5 * Math.sin(t * f.w * 2 + f.ph));
         ctx.globalAlpha = a * 0.22; ctx.beginPath(); ctx.arc(f.x, f.y, 4.5, 0, TAU); ctx.fill();
         ctx.globalAlpha = a; ctx.beginPath(); ctx.arc(f.x, f.y, 1.5, 0, TAU); ctx.fill();
@@ -2682,12 +2722,14 @@ const SEASON_FX = {
     make(R, still){
       const H = season.H;
       const s = { kind:"newyear", still, R, glitter:[], bursts:[], rockets:[], next: 0.4 + R() };
-      for(let i = 0; i < 24; i++){ const p = seasonFree(R, 0, H, 3); s.glitter.push({ x:p.x, y:p.y, ph: R() * TAU, w: 1.5 + R() * 2.5, sz: 1 + R() * 1.2 }); }
+      for(let i = 0; i < 24; i++){ const p = seasonFree(R, 0, H, 2); if(still && !p.ok) continue; s.glitter.push({ x:p.x, y:p.y, ph: R() * TAU, w: 1.5 + R() * 2.5, sz: 1 + R() * 1.2 }); }
       if(still){
-        const a = seasonFree(R, H * 0.06, H * 0.45, 50);
+        /* a frozen burst reaches 0.42 × 140 = 59 px (and droops ~9 px): whole bursts only */
+        const a = seasonFree(R, H * 0.06, H * 0.45, 62, 66);
         let b = a;
-        for(let i = 0; i < 8 && Math.hypot(b.x - a.x, b.y - a.y) < 220; i++) b = seasonFree(R, H * 0.06, H * 0.45, 50);
-        s.bursts.push(this.burst(R, a.x, a.y, true), this.burst(R, b.x, b.y, true));
+        for(let i = 0; i < 8 && (Math.hypot(b.x - a.x, b.y - a.y) < 220 || !b.ok); i++) b = seasonFree(R, H * 0.06, H * 0.45, 62, 66);
+        if(a.ok) s.bursts.push(this.burst(R, a.x, a.y, true));
+        if(b.ok && b !== a && (!a.ok || Math.hypot(b.x - a.x, b.y - a.y) >= 130)) s.bursts.push(this.burst(R, b.x, b.y, true));
       }
       return s;
     },
@@ -2718,6 +2760,7 @@ const SEASON_FX = {
       const cols = [c[0], c[1], c[2], c[4]].map(x=>x || "#ffd166");
       ctx.fillStyle = cols[0];
       s.glitter.forEach(g=>{
+        if(s.still && !seasonBoxFree(g.x, g.y, g.sz / 2 + 1, g.sz / 2 + 1)) return;
         ctx.globalAlpha = s.still ? 0.6 : 0.15 + 0.75 * (0.5 + 0.5 * Math.sin(t * g.w + g.ph));
         ctx.fillRect(g.x - g.sz / 2, g.y - g.sz / 2, g.sz, g.sz);
       });
@@ -2729,7 +2772,7 @@ const SEASON_FX = {
       s.bursts.forEach(b=>{
         const a = s.still ? 0.85 : Math.max(0, 1 - b.age / 1.4);
         ctx.globalAlpha = a;
-        b.ps.forEach(p=>{ ctx.fillStyle = cols[p.c]; ctx.fillRect(p.x - 1.1, p.y - 1.1, 2.2, 2.2); });
+        b.ps.forEach(p=>{ if(s.still && !seasonBoxFree(p.x, p.y, 1.2, 1.2)) return; ctx.fillStyle = cols[p.c]; ctx.fillRect(p.x - 1.1, p.y - 1.1, 2.2, 2.2); });
       });
     }
   }
@@ -2805,6 +2848,8 @@ function seasonDecoLayout(){
     rg.selectNodeContents(el);
     Array.from(rg.getClientRects()).forEach(r=>{ if(r.width && r.height) lines.push(r); });
   });
+  /* the eyebrow is a pill (padding, border, background): keep clear of its whole box */
+  header.querySelectorAll(".eyebrow").forEach(el=>{ const r = el.getBoundingClientRect(); if(r.width && r.height) lines.push(r); });
   Array.from(deco.children).forEach(el=>{
     el.style.display = "";
     const r = el.getBoundingClientRect();
@@ -2834,6 +2879,10 @@ function initSeason(linkedSeason){
   document.addEventListener("visibilitychange", ()=>{ seasonUpdate(); });
   if(reducedMotion.addEventListener) reducedMotion.addEventListener("change", seasonSync);
   else if(reducedMotion.addListener) reducedMotion.addListener(seasonSync);
+  if(forcedColors.addEventListener) forcedColors.addEventListener("change", seasonSync);
+  else if(forcedColors.addListener) forcedColors.addListener(seasonSync);
+  window.addEventListener("beforeprint", ()=>{ seasonPrinting = true; seasonSync(); });
+  window.addEventListener("afterprint", ()=>{ seasonPrinting = false; seasonSync(); });
   setInterval(()=>{ if(season.setting === "auto") seasonUpdate(); }, 30 * 60 * 1000);
   seasonUpdate();
 }

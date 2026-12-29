@@ -892,15 +892,18 @@ describe("architecture-diagram template (headless)", { skip: SKIP }, ()=>{
     assert.deepEqual(r.bad, []);
   });
 
-  test("season: header ornament never touches header text (390, 768, 1440)", async ()=>{
-    for(const w of [390, 768, 1440]){
-      const { page, close } = await open(FIXTURE, { w, h: w < 500 ? 844 : 900, touch: w < 500, season:"christmas" });
+  test("season: header ornament never touches header text or the eyebrow pill (320 long eyebrow, 390, 768, 1440)", async ()=>{
+    const longEyebrow = seasonVariant("long-eyebrow.html", "> Platform team</span>", "> Platform team · Payments guild</span>");
+    for(const [w, file] of [[320, longEyebrow], [390, FIXTURE], [768, FIXTURE], [1440, FIXTURE]]){
+      const { page, close } = await open(file, { w, h: w < 500 ? 844 : 900, touch: w < 500, season:"christmas", theme:"dark" });
       for(const s of SEASON_NAMES){
         await page.evaluate(v=>setSeason(v, { source:"viewer" }), s);
         await frames(page);
         const r = await page.evaluate(()=>{
           const lines = [];
           document.querySelectorAll("header h1, header .sub, header .eyebrow").forEach(el=>{ const rg = document.createRange(); rg.selectNodeContents(el); lines.push(...[...rg.getClientRects()].filter(q=>q.width && q.height)); });
+          /* the pill's whole box (padding, border); the web's box already spans the spider's bob */
+          document.querySelectorAll("header .eyebrow").forEach(el=>lines.push(el.getBoundingClientRect()));
           const deco = document.querySelector("header > .season-deco");
           const pieces = deco ? [...deco.children] : [];
           const hits = pieces.filter(el=>getComputedStyle(el).display !== "none").filter(el=>{
@@ -952,5 +955,62 @@ describe("architecture-diagram template (headless)", { skip: SKIP }, ()=>{
     await cdp.send("Emulation.setEmulatedMedia", { features:[{ name:"forced-colors", value:"active" }] });
     assert.deepEqual(await disp(), ["none", "none"], "forced colors");
     await close();
+  });
+
+  test("season: no canvas loop or drawing while forced colors or print hide the layer", async ()=>{
+    const { page, close, errors } = await open(FIXTURE, { season:"christmas" });
+    const st = ()=>page.evaluate(()=>{ const c = document.getElementById("seasonCanvas"); return { running: archSeason().running, t: season.t, size: [c.width, c.height] }; });
+    const running = v=>page.waitForFunction(x=>archSeason().running === x, { timeout:5000 }, v);
+    await running(true);
+    const cdp = await page.createCDPSession();
+    await cdp.send("Emulation.setEmulatedMedia", { features:[{ name:"forced-colors", value:"active" }] });
+    await running(false);
+    const a = await st();
+    await sleep(400);
+    const b = await st();
+    assert.equal(a.running, false, "loop stopped in forced colors");
+    assert.equal(b.t, a.t, "no frames while hidden");
+    assert.deepEqual(b.size, [1, 1], "backing store released");
+    await page.evaluate(()=>{ window.dispatchEvent(new Event("resize")); });
+    await sleep(150);
+    assert.deepEqual((await st()).size, [1, 1], "a resize does not repaint the hidden canvas");
+    await cdp.send("Emulation.setEmulatedMedia", { features:[{ name:"forced-colors", value:"none" }] });
+    await running(true);
+    await page.waitForFunction(()=>document.getElementById("seasonCanvas").width > 1, { timeout:5000 });
+    const c = await st();
+    assert.equal(c.running, true, "loop resumes");
+    assert.ok(c.size[0] > 1, "canvas re-sized");
+    await page.evaluate(()=>window.dispatchEvent(new Event("beforeprint")));
+    assert.equal((await st()).running, false, "stopped for print");
+    await page.evaluate(()=>window.dispatchEvent(new Event("afterprint")));
+    assert.equal((await st()).running, true, "resumes after print");
+    assert.deepEqual(errors, []);
+    await close();
+  });
+
+  /* The static frame keeps sprites whole: a sprite that met a keep-out zone would be
+     sliced by its clearRect, leaving paint right against the zone's edge. */
+  for(const [w, h, theme] of [[390, 844, "light"], [1440, 900, "dark"]]) test(`season: static frame never slices a sprite at a zone edge (${w}, ${theme})`, async ()=>{
+    for(const s of SEASON_NAMES){
+      const { page, close } = await open(FIXTURE, { w, h, touch: w < 500, theme, season:s, reduced:true });
+      await frames(page); await sleep(100); await frames(page);
+      const r = await page.evaluate(()=>{
+        const c = document.getElementById("seasonCanvas"), k = c.width / c.clientWidth;
+        const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+        const rings = season.rects;
+        let n = 0; const bad = [];
+        for(let y = 0; y < c.height; y++) for(let x = 0; x < c.width; x++){
+          if(!d[(y * c.width + x) * 4 + 3]) continue;
+          n++;
+          const px = (x + .5) / k, py = (y + .5) / k;
+          /* within 1.5px outside a zone */
+          if(bad.length < 5 && rings.some(q=>px > q[0] - 1.5 && px < q[0] + q[2] + 1.5 && py > q[1] - 1.5 && py < q[1] + q[3] + 1.5)) bad.push([Math.round(px), Math.round(py)]);
+        }
+        return { n, bad };
+      });
+      await close();
+      assert.ok(r.n >= 100, `${s}: only ${r.n} painted pixels`);
+      assert.deepEqual(r.bad, [], `${s} @${w} ${theme}: paint against a zone edge`);
+    }
   });
 });

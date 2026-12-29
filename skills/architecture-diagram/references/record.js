@@ -5,7 +5,7 @@
  *
  * Usage:
  *   node <skill-dir>/references/record.js <architecture.html> [options]
- *     --flow=<key>          flow to play (default: the first flow tab)
+ *     --flow=<key>          flow to play (default: the first flow tab that plays in the mode)
  *     --mode=<key>          mode to play it in (default: the diagram's start mode)
  *     --theme=dark|light    default dark
  *     --season=off|auto|christmas|halloween|newyear   default off
@@ -18,7 +18,8 @@
  *     --step-ms=<ms>        time per step, 400–5000 (default 1600)
  *     --hold-ms=<ms>        hold on the last step, 0–5000 (default 1200)
  *     --reduced-motion      emulate prefers-reduced-motion: reduce
- *     --encoder=auto|js|ffmpeg   GIF only; auto = ffmpeg when found, else the built-in encoder
+ *     --encoder=auto|js|ffmpeg   GIF only; auto = the built-in encoder (exact colours up to 255,
+ *                           smaller files); ffmpeg = a 128-colour dithered palette
  *     --max-mb=<n>          size cap for GIFs, 1–50 (default 8)
  *     -o <file> | --out=<file>   repeatable; .gif, .webm or .mp4
  *                           (default <html dir>/<html name>-<flow>.gif)
@@ -27,8 +28,13 @@
  * Needs puppeteer-core (resolved from the current directory, then next to this
  * script, then NODE_PATH) and Chrome/Chromium, like screenshot.js. GIF needs
  * nothing else: there is a built-in encoder. WebM and MP4 need ffmpeg
- * (FFMPEG_PATH, or `ffmpeg` on PATH); ffmpeg is also used for GIF when present,
- * because its dithering is better and its files are smaller.
+ * (FFMPEG_PATH, or `ffmpeg` on PATH). GIFs use the built-in encoder unless
+ * --encoder=ffmpeg is given: on the bundled diagrams its files are 15-25% smaller
+ * than ffmpeg's and keep exact colours (ffmpeg dithers to 128 colours).
+ *
+ * Every output is encoded to a temporary file next to it and renamed into place
+ * only when it is complete (and, for a GIF, under --max-mb), so a failed or
+ * oversize run never touches a file already at the -o path.
  *
  * The flow is driven step by step from Node (not autoplay): 600 ms on the first
  * step, --step-ms per further step, then --hold-ms on the last. Recordings are
@@ -41,7 +47,8 @@
  *      in another mode, a diagram too old to drive (pre-1.4 runtime), WebM/MP4
  *      without ffmpeg, or ffmpeg failed
  *   2  written, but the diagram's integrity check (archValidate) reported warnings
- *   3  a GIF stayed over --max-mb after one retry at a lower fps; it is deleted
+ *   3  a GIF stayed over --max-mb after one retry at a lower fps; it is not
+ *      written (a file already at that path is left as it was)
  *
  * As a module: require("./record.js").record(opts) resolves to
  *   { outputs:[{file,format,bytes}], frames, durationMs, warnings, notes, season, retainedMax }
@@ -621,7 +628,7 @@ async function record(input){
   if(!fs.existsSync(abs) || !fs.statSync(abs).isFile()) throw new RecordError(`File not found: ${abs}`);
   const needsVideo = o.out.some(x=>x.format !== "gif");
   const needsGifFfmpeg = o.encoder === "ffmpeg";
-  const ffmpeg = (needsVideo || o.encoder !== "js") ? findFfmpeg() : null;
+  const ffmpeg = (needsVideo || needsGifFfmpeg) ? findFfmpeg() : null;
   if(needsVideo && !ffmpeg) throw new RecordError("WebM and MP4 output needs ffmpeg (set FFMPEG_PATH or put ffmpeg on PATH); GIF works without it.");
   if(needsGifFfmpeg && !ffmpeg) throw new RecordError("--encoder=ffmpeg needs ffmpeg (set FFMPEG_PATH or put ffmpeg on PATH); use --encoder=js or auto.");
   const puppeteer = loadDriver();
@@ -684,9 +691,12 @@ async function record(input){
       };
     });
     if(!meta.api) throw new RecordError("diagram too old to record (needs v1.4+ runtime)");
-    const flow = o.flow || meta.flows[0];
-    if(!flow || !meta.flows.includes(flow)) throw new RecordError(`unknown flow "${o.flow}" (flows: ${meta.flows.join(", ") || "none"})`);
     if(o.mode && !meta.modes.includes(o.mode)) throw new RecordError(`unknown mode "${o.mode}" (${meta.modes.length ? "modes: " + meta.modes.join(", ") : "this diagram has no modes"})`);
+    /* no --flow: the flow the page resolved from the hash when it plays in the target
+       mode, else the first tab that does; only an explicit --flow can hit the onlyMode error */
+    const playsIn = f=>!o.mode || !meta.onlyMode[f] || meta.onlyMode[f] === o.mode;
+    const flow = o.flow || (meta.flow && meta.flows.includes(meta.flow) && playsIn(meta.flow) ? meta.flow : meta.flows.find(playsIn) || meta.flows[0]);
+    if(!flow || !meta.flows.includes(flow)) throw new RecordError(`unknown flow "${o.flow}" (flows: ${meta.flows.join(", ") || "none"})`);
     const only = meta.onlyMode[flow];
     if(o.mode && only && only !== o.mode) throw new RecordError(`flow ${flow} only plays in mode ${only}`);
     const mode = o.mode || (only && meta.modes.includes(only) ? only : meta.mode);
@@ -828,33 +838,39 @@ async function record(input){
     const outs = o.out.length ? o.out : [{ file: path.join(path.dirname(abs), `${path.basename(abs, path.extname(abs))}-${flow}.gif`), format: "gif" }];
     const outputs = [];
     let oversize = null, gifFrames = 0;
-    const encodeTo = (dest, f)=>{
+    /* encode into a temporary file in the destination folder (same extension, so
+       ffmpeg picks the format); it is renamed over dest.file only once it is final */
+    const encodeTo = (dest, f, tmp)=>{
       const timeline = resample(kept, f, endTs);
-      if(dest.format === "gif" && (o.encoder === "js" || !ffmpeg)){
+      if(dest.format === "gif" && o.encoder !== "ffmpeg"){
         const g = encodeGif(timeline, { width: outW, height: outH });
-        fs.mkdirSync(path.dirname(dest.file), { recursive: true });
-        fs.writeFileSync(dest.file, g.buffer);
+        fs.writeFileSync(tmp, g.buffer);
         return { frames: g.frames, encoder: "js" };
       }
-      fs.mkdirSync(path.dirname(dest.file), { recursive: true });
-      const nf = encodeFfmpeg(ffmpeg, timeline, { width: outW, height: outH, fps: f, format: dest.format, file: dest.file });
+      const nf = encodeFfmpeg(ffmpeg, timeline, { width: outW, height: outH, fps: f, format: dest.format, file: tmp });
       return { frames: nf, encoder: "ffmpeg" };
     };
     for(const dest of outs){
-      let r = encodeTo(dest, fps);
-      let bytes = fs.statSync(dest.file).size;
-      const cap = o.maxMb * 1048576;
-      if(dest.format === "gif" && bytes > cap){
-        const f2 = Math.max(1, Math.round(fps * 2 / 3));
-        note(`${path.basename(dest.file)} was ${(bytes / 1048576).toFixed(1)} MB — re-encoded at ${f2} fps`);
-        r = encodeTo(dest, f2);
-        bytes = fs.statSync(dest.file).size;
-        if(bytes > cap){
-          fs.rmSync(dest.file, { force: true });
-          oversize = `${dest.file} is ${(bytes / 1048576).toFixed(2)} MB, over --max-mb=${o.maxMb} — deleted. Try a lower --fps, --width or --step-ms.`;
-          continue;
+      fs.mkdirSync(path.dirname(dest.file), { recursive: true });
+      const ext = path.extname(dest.file) || "." + dest.format;
+      const tmp = path.join(path.dirname(dest.file), `.${path.basename(dest.file, ext)}.tmp-${process.pid}${ext}`);
+      let r, bytes;
+      try{
+        r = encodeTo(dest, fps, tmp);
+        bytes = fs.statSync(tmp).size;
+        const cap = o.maxMb * 1048576;
+        if(dest.format === "gif" && bytes > cap){
+          const f2 = Math.max(1, Math.round(fps * 2 / 3));
+          note(`${path.basename(dest.file)} was ${(bytes / 1048576).toFixed(1)} MB — re-encoded at ${f2} fps`);
+          r = encodeTo(dest, f2, tmp);
+          bytes = fs.statSync(tmp).size;
+          if(bytes > cap){
+            oversize = `${dest.file} would be ${(bytes / 1048576).toFixed(2)} MB, over --max-mb=${o.maxMb} — not written. Try a lower --fps, --width or --step-ms.`;
+            continue;
+          }
         }
-      }
+        fs.renameSync(tmp, dest.file);
+      } finally { fs.rmSync(tmp, { force: true }); }
       if(dest.format === "gif") gifFrames = Math.max(gifFrames, r.frames);
       outputs.push({ file: dest.file, format: dest.format, bytes, encoder: r.encoder, frames: r.frames, width: outW, height: outH });
       log(`${dest.file}  ${outW}x${outH}  ${r.frames} frames  ${(endTs / 1000).toFixed(1)} s  ${(bytes / 1048576).toFixed(2)} MB  ${r.encoder}`);

@@ -26,17 +26,23 @@ the date windows unless `CONFIG.season = "off"`.
     `diff` and `export` don't see it.
   - `CONFIG.season` in the template: `"auto"` (the default) shows Halloween
     24 Oct–1 Nov, Christmas 1–26 Dec and New Year 27 Dec–2 Jan by the
-    viewer's local date, and nothing the rest of the year. `"off"` never
-    shows a season and hides the button (for formal or client deliverables).
-    A named season always shows it. SKILL.md Step 3 says when to set each.
+    viewer's local date, and nothing the rest of the year. `"off"` shows no
+    season and hides the button (for formal or client deliverables), unless
+    a link pins one with `#season=…`, which also shows the button. A named
+    season shows it whatever the date, unless the viewer has turned seasons
+    off (a remembered "off" wins over it). SKILL.md Step 3 says when to set
+    each.
   - Viewers cycle auto → Christmas → Halloween → New Year → off with a new
     toolbar button or `S`. A link pins one with `#season=…`, which the shared
     view keeps until the viewer picks another. A named choice lasts for the
-    browser session; "off" is remembered on every diagram, so nobody gets
+    current tab (a new tab or window starts without it); "off" is remembered
+    on every diagram, so nobody gets
     snow in July after a December click.
   - Still frames with reduced motion. The animation pauses in a background
     tab and in fullscreen, runs at most 30 fps, and caps the canvas size.
-    Decorations are hidden when printing and in forced-colours mode.
+    Decorations are hidden when printing and in forced-colours mode, and the
+    canvas then stops drawing. Sprites in the still frame are placed clear of
+    the text and controls (left out rather than cut when there is no room).
   - `window.archSeason({motion})` reports the current state and can freeze
     the decorations; `record.js` uses it. `archValidate()` warns about an
     unknown `CONFIG.season` value and treats it as `"auto"`.
@@ -50,8 +56,11 @@ the date windows unless `CONFIG.season = "off"`.
   - GIF needs only `puppeteer-core` and Chrome, like `screenshot.js`: a
     built-in encoder (exact palette when the frames use ≤ 255 colours,
     median cut otherwise, delta frames) writes it. ffmpeg, when found
-    (`FFMPEG_PATH` or `PATH`), is used for GIF too, because its files are
-    smaller. **WebM and MP4 need ffmpeg.**
+    (`FFMPEG_PATH` or `PATH`), is used for GIF only with `--encoder=ffmpeg`
+    (a 128-colour dithered palette; on the bundled diagrams its GIFs are
+    15–25% larger). **WebM and MP4 need ffmpeg.** Each output is written to
+    a temporary file and renamed into place when complete, so a failed or
+    oversize run leaves an existing file at the `-o` path untouched.
   - Steps are driven from Node, not by autoplay, so the timing is exact:
     600 ms on the first step, `--step-ms` per further step, `--hold-ms` on
     the last, at most 30 s. Frames come from the CDP screencast and are
@@ -61,7 +70,7 @@ the date windows unless `CONFIG.season = "off"`.
     before 1.4.0 is refused with a clear message.
   - Exit codes: `0` written, `1` failed, `2` written but the page reported
     warnings, `3` still over `--max-mb` (default 8) after one retry at a
-    lower fps; the file is then deleted.
+    lower fps; the GIF is then not written.
   - SKILL.md Step 6b: when the user mentions Slack, a PR, a README, a release
     note or a listing, or asks for a demo or clip, offer one GIF per key flow.
     Never record unprompted.
@@ -82,8 +91,9 @@ the date windows unless `CONFIG.season = "off"`.
 ### Note
 - 1.7.0 diagrams need no regeneration; they have no seasonal themes and
   `record.js` records them as they are.
-- Viewer choices: a named season lasts for the browser session; "off"
-  persists across sessions and diagrams.
+- Viewer choices: a named season lasts for the current tab; "off" persists
+  across sessions and diagrams, and also wins over an author's named season.
+  A `#season=` link overrides both, and `CONFIG.season = "off"`.
 
 ### Tests
 - `tests/ui.test.js` covers seasonal themes:
@@ -98,9 +108,11 @@ the date windows unless `CONFIG.season = "off"`.
     background;
   - the contrast test for off and every season in both themes, with the
     title gradient still clipped to the text;
-  - keep-out zones (no painted pixel inside text or controls), header
-    decorations against the text at 390/768/1440 px, focus, the phone width,
-    print and forced colours.
+  - keep-out zones (no painted pixel inside text or controls, and no sprite
+    sliced at a zone edge in the still frame), header decorations against the
+    text and the eyebrow pill at 320 (long eyebrow)/390/768/1440 px, focus,
+    the phone width, print and forced colours (layer hidden, and no canvas
+    loop or drawing while hidden).
   - `open()` pins the season once per context and emulates `Europe/Warsaw`.
 - New `tests/record.test.js`:
   - options, checked without the driver;
@@ -112,7 +124,11 @@ the date windows unless `CONFIG.season = "off"`.
   - recordings: size, timing, bounded memory, unknown flow, mode mismatch,
     the raw template (exit 2), an old runtime, a season, a pre-1.8.0 diagram
     asked for a season (a note, exit 0), WebM/MP4 when ffmpeg
-    is found, the no-ffmpeg fallback, and `screenshot.js --season`.
+    is found, the no-ffmpeg fallback, `--encoder=ffmpeg` without ffmpeg
+    (exit 1), the built-in encoder as the GIF default, `--mode` without
+    `--flow` when the first tab is limited to another mode, the 30 s cap
+    (shorter steps, dropped steps, lower fps), the over-`--max-mb` exit 3
+    leaving an existing file untouched, and `screenshot.js --season`.
 - `tests/spec.test.js` covers AD021, including non-plain `CONFIG` and an
   unchanged `extract`.
 - `scripts/check.js` checks that the template's `SEASON_SETTINGS` equals

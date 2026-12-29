@@ -386,6 +386,86 @@ describe("record.js — recordings (headless)", { skip: SKIP }, ()=>{
     assert.equal(decodeGif(fs.readFileSync(gif)).width, 480);
   });
 
+  test("--encoder=ffmpeg without ffmpeg exits 1 (before any browser starts)", ()=>{
+    const empty = fs.mkdtempSync(path.join(dir, "empty-"));
+    const env = benv({ PATH: empty }); delete env.FFMPEG_PATH;
+    const out = path.join(dir, "ff.gif");
+    const r = run(REC, [FIX, ...SMALL, "--encoder=ffmpeg", "-o", out], env);
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stderr, /--encoder=ffmpeg needs ffmpeg/);
+    assert.equal(fs.existsSync(out), false);
+  });
+
+  test("GIF default is the built-in encoder even when ffmpeg is installed", { skip: hasFfmpeg() ? false : "ffmpeg not found" }, ()=>{
+    const out = path.join(dir, "auto.gif");
+    const r = run(REC, [FIX, "--flow=flow_b", ...SMALL, "--hold-ms=0", "-o", out]);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /auto\.gif\s+480x300\s+\d+ frames.*\bjs$/m);
+  });
+
+  test("--mode without --flow skips a first tab limited to another mode", ()=>{
+    /* flow_c (dev only) becomes the first tab */
+    const f = path.join(dir, "dev-first.html");
+    let h = fs.readFileSync(FIX, "utf8");
+    const tabC = h.match(/  <button class="flowtab" data-flow="flow_c"[^\n]*\n/)[0];
+    h = sub(h, tabC, "");
+    h = sub(h, '  <button class="flowtab" data-flow="flow_a"', tabC + '  <button class="flowtab" data-flow="flow_a"');
+    fs.writeFileSync(f, h);
+    const out = path.join(dir, "dev-first.gif");
+    const r = run(REC, [f, "--mode=prod", ...SMALL, "--hold-ms=0", "--encoder=js", "-o", out]);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.doesNotMatch(r.stderr, /only plays in mode/);
+    assert.ok(fs.statSync(out).size > 0);
+    /* an explicit --flow still gets the error */
+    const e = run(REC, [f, "--flow=flow_c", "--mode=prod", ...SMALL, "-o", path.join(dir, "x.gif")]);
+    assert.equal(e.status, 1);
+    assert.match(e.stderr, /flow flow_c only plays in mode dev/);
+  });
+
+  /* flow_b repeated to n steps (inserted before FLOW_ORDER, so the runtime sees them) */
+  const manySteps = (name, n)=>{
+    const f = path.join(dir, name);
+    fs.writeFileSync(f, sub(fs.readFileSync(FIX, "utf8"), "const FLOW_ORDER = ",
+      `flows.flow_b.steps = Array.from({ length: ${n} }, (_, i)=>flows.flow_b.steps[i % flows.flow_b.steps.length]);\nconst FLOW_ORDER = `));
+    return f;
+  };
+
+  test("30 s cap: a long step time is shortened and the GIF stays within 30 s", async ()=>{
+    const out = path.join(dir, "cap.gif");
+    const r = await R.record({ html: manySteps("eight.html", 8), flow: "flow_b", width: 480, fps: 2, stepMs: 5000, holdMs: 0, encoder: "js", out: [out], quiet: true });
+    assert.equal(r.steps, 8);
+    assert.equal(r.stepMs, Math.floor((30000 - 600) / 7));
+    assert.ok(r.notes.some(m=>/step time shortened to 4200 ms to stay within 30 s/.test(m)), r.notes.join("; "));
+    const total = decodeGif(fs.readFileSync(out)).frames.reduce((t, f)=>t + f.delay * 10, 0);
+    assert.ok(total <= 30100 && total >= 27000, `GIF lasts ${total} ms`);   /* the fps grid can add a tick's rounding */
+  });
+
+  test("30 s cap: later steps are dropped and the fps is lowered to stay within 600 frames", async ()=>{
+    const out = path.join(dir, "drop.gif");
+    const r = await R.record({ html: manySteps("many.html", 80), flow: "flow_b", width: 480, fps: 20, stepMs: 400, holdMs: 5000, encoder: "js", out: [out], quiet: true });
+    assert.equal(r.steps, 62);
+    assert.equal(r.fps, 19);
+    assert.ok(r.notes.some(m=>/flow has 80 steps — recorded the first 62 to stay within 30 s/.test(m)), r.notes.join("; "));
+    assert.ok(r.notes.some(m=>/fps lowered to 19 to stay within 600 frames/.test(m)), r.notes.join("; "));
+    const g = decodeGif(fs.readFileSync(out));
+    assert.ok(g.frames.length <= 600, `${g.frames.length} frames`);
+    const total = g.frames.reduce((t, f)=>t + f.delay * 10, 0);
+    assert.ok(total <= 30100 && total >= 27000, `GIF lasts ${total} ms`);
+  });
+
+  test("exit 3 over --max-mb after the retry: nothing written, an existing file left untouched", ()=>{
+    const out = path.join(dir, "keep.gif");
+    fs.writeFileSync(out, "precious");
+    const before = fs.readdirSync(dir).sort();
+    const r = spawnSync(process.execPath, [REC, FIX, "--flow=flow_b", "--width=1600", "--fps=20", "--hold-ms=3000",
+      "--season=christmas", "--season-motion", "--encoder=js", "--max-mb=1", "-o", out], { cwd: dir, env: benv(), encoding: "utf8", timeout: 300000 });
+    assert.equal(r.status, 3, r.stdout + r.stderr);
+    assert.match(r.stdout, /note: keep\.gif was [\d.]+ MB — re-encoded at 13 fps/);
+    assert.match(r.stderr, /keep\.gif would be [\d.]+ MB, over --max-mb=1 — not written/);
+    assert.equal(fs.readFileSync(out, "utf8"), "precious", "the existing file is untouched");
+    assert.deepEqual(fs.readdirSync(dir).sort(), before, "no temporary file left");
+  });
+
   test("screenshot.js --season", ()=>{
     const bad = run(SHOT, [FIX, dir, "--season=xmas"]);
     assert.equal(bad.status, 1);

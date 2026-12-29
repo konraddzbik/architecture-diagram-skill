@@ -227,7 +227,7 @@ The diagram supports seven ways to interact, in increasing order of viewer exper
 | **Click a node** | Jump to the first step where this node appears | Curious viewers exploring |
 | **Drag a node** (mouse/pen) or **Shift+Arrows** on a focused node | Reposition the node on the canvas; wires redraw live; layout saved per browser | Layout tweakers / presenters |
 | **Share a view** | The URL hash tracks flow, mode and step (`#flow=ask&mode=online&step=3`; add `&season=off` or a season name to pin the seasonal theme); copy the address bar to send someone that exact step | Reviewers, async walkthroughs |
-| **Seasonal theme (S / season button)** | Cycles auto → Christmas → Halloween → New Year → off. A named choice lasts for the browser session, "off" is remembered; hidden when `CONFIG.season` is `"off"` | Viewers who want it plain (or festive) |
+| **Seasonal theme (S / season button)** | Cycles auto → Christmas → Halloween → New Year → off. A named choice lasts for the current tab, "off" is remembered (and beats a named `CONFIG.season`); hidden when `CONFIG.season` is `"off"` unless a `#season=` link pins one | Viewers who want it plain (or festive) |
 | **Fullscreen (F)** | Canvas fills the screen with the controls bar on top, flow tabs at the bottom, and the side panel as an overlay; Escape or the same button exits | Workshop presenters |
 
 **Node click vs drag.** A 5px movement threshold distinguishes a click (jump to step) from a drag (reposition). On touch screens nodes are tap-to-jump only, so swiping over a node still scrolls the page.
