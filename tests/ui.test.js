@@ -252,6 +252,35 @@ describe("architecture-diagram template (headless)", { skip: SKIP }, ()=>{
     assert.deepEqual(r.problems, []);
   });
 
+  test("native fullscreen is async: our own late exit does not undo a re-entered layout", async ()=>{
+    const { page, close } = await open(FIXTURE);
+    const r = await page.evaluate(async ()=>{
+      const wait = ms=>new Promise(res=>setTimeout(res, ms));
+      toggleFullscreen(true);                          /* evaluate carries a user gesture: native fullscreen is granted */
+      for(let i = 0; i < 40 && !document.fullscreenElement; i++) await wait(25);
+      const native = !!document.fullscreenElement;
+      toggleFullscreen(false); toggleFullscreen(true);  /* e.g. a host answers inline, then switches to fullscreen */
+      await wait(400);
+      const back = document.body.classList.contains("is-fullscreen");
+      return { native, back };
+    });
+    /* a fresh gesture: get native fullscreen again, then the viewer presses Esc (the browser exits) */
+    const u = await page.evaluate(async ()=>{
+      const wait = ms=>new Promise(res=>setTimeout(res, ms));
+      toggleFullscreen(false); await wait(400); toggleFullscreen(true);
+      for(let i = 0; i < 40 && !document.fullscreenElement; i++) await wait(25);
+      const native = !!document.fullscreenElement;
+      await document.exitFullscreen();
+      await wait(300);
+      return { native, after: document.body.classList.contains("is-fullscreen") };
+    });
+    await close();
+    assert.ok(r.native, "native fullscreen was not granted, so the race was not exercised");
+    assert.equal(r.back, true, "the late exit event turned the re-entered layout off");
+    assert.ok(u.native, "native fullscreen was not granted the second time");
+    assert.equal(u.after, false, "a real exit (Esc) no longer leaves the layout: the flag stayed stuck");
+  });
+
   test("focus is not dropped to <body> at the last step", async ()=>{
     const { page, close } = await open(FIXTURE);
     for(const id of ["btnNext", "btnNext2"]){
