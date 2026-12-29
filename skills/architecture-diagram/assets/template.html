@@ -2391,6 +2391,7 @@ const season = {
   colors:null, parts:null, still:null, stillKey:""
 };
 let seasonPin = null;   /* a valid #season= value, or null */
+function seasonPinOn(){ return !!seasonPin && seasonPin !== "off"; }
 /* forced colours and print hide the layer in CSS: no loop and no drawing then */
 const forcedColors = (()=>{ try{ return window.matchMedia("(forced-colors: active)"); }catch(e){ return { matches:false }; } })();
 let seasonPrinting = false;
@@ -2439,8 +2440,10 @@ function seasonUpdate(){
   else document.body.removeAttribute("data-season");
   btnSeason.dataset.setting = r.setting;
   btnSeason.dataset.icon = r.setting === "off" ? "off" : (active || "auto");
-  btnSeason.title = `Seasonal theme: ${seasonText()} (S)`;
-  if(!season.shown && (SEASON_AUTHOR !== "off" || seasonPin)){
+  const next = seasonNext();
+  btnSeason.title = `Seasonal theme: ${seasonText()} (S) · next: ${next === "off" ? "Off (no decorations)" : SEASON_LABEL[next]}`;
+  /* a pin of "off" shows nothing, so it must not reveal the button on an author-"off" diagram */
+  if(!season.shown && (SEASON_AUTHOR !== "off" || seasonPinOn())){
     season.shown = true;
     btnSeason.hidden = false;
     if(kbdSeason) kbdSeason.hidden = false;
@@ -2463,10 +2466,17 @@ function setSeason(value, { persist = true, source } = {}){
   seasonUpdate();
   writeHash();
 }
-const SEASON_CYCLE = ["auto", "christmas", "halloween", "newyear", "off"];
-function cycleSeason(){
+/* Off comes right after auto (the default), and a season the viewer did not pick
+   (the author's or a link's) turns off with one press: stopping the motion never
+   takes a walk through the other animated seasons. */
+const SEASON_CYCLE = ["auto", "off", "christmas", "halloween", "newyear"];
+function seasonNext(){
+  if(season.active && season.source !== "viewer") return "off";
   const i = SEASON_CYCLE.indexOf(season.setting);
-  setSeason(SEASON_CYCLE[(i + 1) % SEASON_CYCLE.length], { source:"viewer" });
+  return SEASON_CYCLE[(i + 1) % SEASON_CYCLE.length];
+}
+function cycleSeason(){
+  setSeason(seasonNext(), { source:"viewer" });
   announce(`Seasonal theme: ${seasonText()}`);
 }
 /* Re-read the --season-* colors (they differ per theme) and repaint. */
@@ -2871,7 +2881,7 @@ function initSeason(linkedSeason){
   if(season.ready) return;
   seasonPin = SEASON_SETTINGS.includes(linkedSeason) ? linkedSeason : null;
   season.ready = true;
-  if(SEASON_AUTHOR === "off" && !seasonPin){ btnSeason.hidden = true; if(kbdSeason) kbdSeason.hidden = true; }
+  if(SEASON_AUTHOR === "off" && !seasonPinOn()){ btnSeason.hidden = true; if(kbdSeason) kbdSeason.hidden = true; }
   btnSeason.addEventListener("click", cycleSeason);
   window.addEventListener("resize", seasonInvalidate);
   window.addEventListener("scroll", seasonInvalidate, { passive:true });

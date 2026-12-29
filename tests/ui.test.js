@@ -651,7 +651,7 @@ describe("architecture-diagram template (headless)", { skip: SKIP }, ()=>{
     const a = await xmas.page.evaluate(()=>({ ds: document.body.dataset.season, title: document.getElementById("btnSeason").title, s: archSeason() }));
     await xmas.close();
     assert.equal(a.ds, "christmas");
-    assert.equal(a.title, "Seasonal theme: Auto — Christmas (S)");
+    assert.equal(a.title, "Seasonal theme: Auto — Christmas (S) · next: Off (no decorations)");
     assert.deepEqual([a.s.setting, a.s.active, a.s.source], ["auto", "christmas", "author"]);
     const july = await open(FIXTURE, { season:null, date:[2026, 6, 15] });
     const b = await july.page.evaluate(()=>({ ds: document.body.hasAttribute("data-season"), layer: document.getElementById("seasonLayer").hidden,
@@ -661,7 +661,7 @@ describe("architecture-diagram template (headless)", { skip: SKIP }, ()=>{
     assert.equal(b.layer, true);
     assert.equal(b.s.running, false);
     assert.equal(b.deco, false);
-    assert.equal(b.title, "Seasonal theme: Auto — none today (S)");
+    assert.equal(b.title, "Seasonal theme: Auto — none today (S) · next: Off (no decorations)");
   });
 
   test("season: precedence — hash, session, stored off, author", async ()=>{
@@ -689,6 +689,22 @@ describe("architecture-diagram template (headless)", { skip: SKIP }, ()=>{
     assert.equal(await o.page.evaluate(()=>document.getElementById("btnSeason").hidden || document.querySelector(".kbd-season").hidden), false);
     assert.deepEqual(o.errors, []);
     await o.close();
+    /* author "off" opened at #season=off (every capture tool's default): still no button, hint or S */
+    o = await open(authorOff, { season:null, hash:"#season=off", date:[2026, 11, 29] });
+    const r2 = await o.page.evaluate(()=>({ btn: document.getElementById("btnSeason").hidden, kbd: document.querySelector(".kbd-season").hidden,
+      shown: document.getElementById("btnSeason").getClientRects().length }));
+    assert.deepEqual(r2, { btn:true, kbd:true, shown:0 });
+    await o.page.keyboard.press("s");
+    assert.deepEqual(await o.page.evaluate(()=>[archSeason().setting, archSeason().active, archSeason().running, document.body.hasAttribute("data-season")]), ["off", null, false, false]);
+    assert.deepEqual(o.errors, []);
+    await o.close();
+    /* default auto in its window: the first press turns the decorations off */
+    o = await open(FIXTURE, { season:null, date:[2026, 11, 29] });
+    assert.deepEqual(await read(o.page), ["auto", "newyear", "author"]);
+    assert.match(await o.page.evaluate(()=>document.getElementById("btnSeason").title), /next: Off \(no decorations\)$/);
+    await o.page.click("#btnSeason");
+    assert.deepEqual(await o.page.evaluate(()=>[archSeason().setting, archSeason().active, archSeason().running]), ["off", null, false]);
+    await o.close();
     /* an invalid author value warns and behaves as auto */
     const bad = seasonVariant("author-xmas.html", 'season: "auto"', 'season: "xmas"');
     o = await open(bad, { season:null, date:[2026, 11, 24] });
@@ -698,7 +714,7 @@ describe("architecture-diagram template (headless)", { skip: SKIP }, ()=>{
     assert.deepEqual(w, ['CONFIG.season "xmas" is not one of auto, off, christmas, halloween, newyear; using "auto"']);
   });
 
-  test("season: button cycles auto → christmas → halloween → newyear → off → auto, storage and reload", async ()=>{
+  test("season: button cycles auto → off → christmas → halloween → newyear → auto, storage and reload", async ()=>{
     const { page, errors, close } = await open(FIXTURE, { season:null, date:[2026, 6, 15] });
     const snap = ()=>page.evaluate(()=>{
       const b = document.getElementById("btnSeason");
@@ -708,17 +724,18 @@ describe("architecture-diagram template (headless)", { skip: SKIP }, ()=>{
     assert.equal((await snap()).setting, "auto");
     const seen = [];
     for(let i = 0; i < 5; i++){ await page.click("#btnSeason"); seen.push(await snap()); }
-    assert.deepEqual(seen.map(x=>x.setting), ["christmas", "halloween", "newyear", "off", "auto"]);
-    assert.deepEqual(seen.map(x=>[x.session, x.local]), [["christmas", null], ["halloween", null], ["newyear", null], [null, "off"], [null, null]]);
+    assert.deepEqual(seen.map(x=>x.setting), ["off", "christmas", "halloween", "newyear", "auto"]);
+    assert.deepEqual(seen.map(x=>[x.session, x.local]), [[null, "off"], ["christmas", "off"], ["halloween", "off"], ["newyear", "off"], [null, null]]);
     const names = { christmas:"Christmas", halloween:"Halloween", newyear:"New Year", off:"Off", auto:"Auto — none today" };
+    const nextName = { auto:"Off (no decorations)", off:"Christmas", christmas:"Halloween", halloween:"New Year", newyear:"Auto" };
     for(const x of seen){
       assert.equal(x.label, "Seasonal theme");
-      assert.equal(x.title, `Seasonal theme: ${names[x.setting]} (S)`);
+      assert.equal(x.title, `Seasonal theme: ${names[x.setting]} (S) · next: ${nextName[x.setting]}`);
       assert.equal(x.live, `Seasonal theme: ${names[x.setting]}`);
     }
-    assert.deepEqual(seen.map(x=>x.icon), ["christmas", "halloween", "newyear", "off", "auto"]);
+    assert.deepEqual(seen.map(x=>x.icon), ["off", "christmas", "halloween", "newyear", "auto"]);
     /* a named season survives a reload (session), and so does off (local) */
-    await page.click("#btnSeason");
+    await page.click("#btnSeason"); await page.click("#btnSeason");
     await page.reload(); await page.waitForFunction(()=>typeof window.archSeason === "function" && archSeason().setting !== undefined && document.querySelector("#wires .wire"));
     await frames(page);
     assert.deepEqual(await page.evaluate(()=>[archSeason().setting, document.body.dataset.season]), ["christmas", "christmas"]);
@@ -734,8 +751,10 @@ describe("architecture-diagram template (headless)", { skip: SKIP }, ()=>{
     const { page, close } = await open(FIXTURE, { season:null, date:[2026, 6, 15] });
     const setting = ()=>page.evaluate(()=>archSeason().setting);
     await page.keyboard.press("s");
-    assert.equal(await setting(), "christmas");
+    assert.equal(await setting(), "off");
     await page.keyboard.press("S");
+    assert.equal(await setting(), "christmas");
+    await page.keyboard.press("s");
     assert.equal(await setting(), "halloween");
     await page.evaluate(()=>setShortcuts(false));
     await page.keyboard.press("s");
@@ -758,7 +777,8 @@ describe("architecture-diagram template (headless)", { skip: SKIP }, ()=>{
     assert.equal(await page.evaluate(()=>location.hash), "#flow=flow_a&mode=dev&step=2&season=christmas");
     await page.click("#btnSeason");
     assert.equal(await page.evaluate(()=>location.hash), "#flow=flow_a&mode=dev&step=2");
-    assert.deepEqual(await page.evaluate(()=>[archSeason().setting, archSeason().source]), ["halloween", "viewer"]);
+    /* a season the viewer did not pick turns off with one press */
+    assert.deepEqual(await page.evaluate(()=>[archSeason().setting, archSeason().source]), ["off", "viewer"]);
     await page.evaluate(()=>{ location.hash = "#flow=flow_a&mode=dev&step=2&season=off"; });
     await sleep(150);
     assert.deepEqual(await page.evaluate(()=>[archSeason().setting, archSeason().active, document.body.hasAttribute("data-season")]), ["off", null, false]);
@@ -929,7 +949,7 @@ describe("architecture-diagram template (headless)", { skip: SKIP }, ()=>{
       seen.push(await page.evaluate(()=>[document.activeElement.id, document.getElementById("btnSeason").hidden, archSeason().setting]));
     }
     await close();
-    assert.deepEqual(seen, [["btnSeason", false, "halloween"], ["btnSeason", false, "newyear"], ["btnSeason", false, "off"], ["btnSeason", false, "auto"], ["btnSeason", false, "christmas"]]);
+    assert.deepEqual(seen, [["btnSeason", false, "off"], ["btnSeason", false, "christmas"], ["btnSeason", false, "halloween"], ["btnSeason", false, "newyear"], ["btnSeason", false, "auto"]]);
   });
 
   test("season: phone at 390 — button visible, no sideways scroll", async ()=>{

@@ -52,7 +52,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await browser.close();
 
   if(args.includes("--no-gif")) return;
-  /* demo: one flow (--demo-flow, default the first tab) in the fullscreen view */
+  /* demo: one flow (--demo-flow, default the diagram's start flow, state.flow) in the fullscreen view */
   const { record } = require("../skills/architecture-diagram/references/record.js");
   const gif = path.join(ROOT, "docs/demo.gif");
   const r = await record({

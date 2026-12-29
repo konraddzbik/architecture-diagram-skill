@@ -135,6 +135,8 @@ describe("record.js — options (no driver needed)", ()=>{
     [[html, "--fps=99"], /--fps must be between 1 and 20/],
     [[html, "--width=100"], /--width must be between 480 and 1600/],
     [[html, "--season=xmas"], /--season must be one of off, auto, christmas, halloween, newyear/],
+    [[html, "--season=christmas", "--view=fullscreen"], /--season=christmas is not shown in the fullscreen view.*--view=page/],
+    [[html, "--season=auto", "--season-motion", "--view=fullscreen"], /--season=auto is not shown in the fullscreen view/],
     [[html, "--theme=blue"], /--theme must be one of dark, light/],
     [[html, "-o", "out.avi"], /\.gif, \.webm or \.mp4/],
     [[html, "--viewport=800x600"], /viewport width must be between 1140 and 1920/],
@@ -161,6 +163,18 @@ describe("record.js — options (no driver needed)", ()=>{
     assert.deepEqual(o.out.map(x=>x.format), ["gif", "webm"]);
     assert.equal(R.parseArgs(["x.html"]).view, "fullscreen");
     assert.throws(()=>R.parseArgs(["x.html", "--max-mb=60"]), e=>e instanceof R.RecordError && e.exitCode === 1);
+    assert.equal(R.parseArgs(["x.html", "--season=off", "--view=fullscreen"]).view, "fullscreen");
+    assert.throws(()=>R.parseArgs(["x.html", "--season=halloween", "--view=fullscreen"]), e=>e instanceof R.RecordError && e.exitCode === 1);
+  });
+  test("defaultOut: the flow key becomes a safe file-name part next to the HTML", ()=>{
+    const html = path.join(cwd, "arch.html");
+    const cases = { flow_a: "arch-flow_a.gif", "auth/login": "arch-auth_login.gif", "/../../x": "arch-x.gif", "..": "arch-flow.gif",
+                    'a:b?c*d"e': "arch-a_b_c_d_e.gif", "Ünïcode key": "arch-n_code_key.gif", "back\\slash": "arch-back_slash.gif" };
+    for(const [flow, name] of Object.entries(cases)){
+      const f = R.defaultOut(html, flow);
+      assert.equal(f, path.join(cwd, name), flow);
+      assert.equal(path.dirname(f), cwd, `${flow} stays next to the HTML`);
+    }
   });
 });
 
@@ -226,6 +240,33 @@ describe("record.js — encodeGif round trip", ()=>{
     assert.ok(g.colors <= 255);
     const d = decodeGif(g.buffer);
     [grad, grad2].forEach((src, i)=>{
+      let worst = 0;
+      for(let j = 0; j < W * H * 4; j++){ if(j % 4 === 3) continue; worst = Math.max(worst, Math.abs(d.frames[i].rgba[j] - src[j])); }
+      assert.ok(worst <= 24, `frame ${i}: worst channel error ${worst}`);
+    });
+  });
+  test("prepareGif: frames are decoded once; a prep serves later encodes of any subset", ()=>{
+    const pngs = [solid, square(4), square(20), square(36)].map(f=>makePng(W, H, f));
+    const expect = [solid, square(4), square(20), square(36)];
+    const prep = R.prepareGif(pngs, W, H);
+    assert.equal(prep.exact, true);
+    /* the encoder must never read a frame again: wipe the PNG bytes after preparing */
+    pngs.forEach(p=>p.fill(0));
+    for(const pick of [[0, 1, 2, 3], [0, 2], [1, 3]]){
+      const d = decodeGif(R.encodeGif(pick.map(i=>({ buf: pngs[i], ms: 100 })), { prep }).buffer);
+      assert.equal(d.frames.length, pick.length);
+      d.frames.forEach((f, k)=>{
+        for(let j = 0; j < W * H; j++) assert.deepEqual([...f.rgba.subarray(j * 4, j * 4 + 3)], [...expect[pick[k]].subarray(j * 4, j * 4 + 3)], `pick ${pick} frame ${k} pixel ${j}`);
+      });
+    }
+    assert.throws(()=>R.encodeGif([{ buf: makePng(W, H, solid), ms: 100 }], { prep }), /not prepared/);
+  });
+  test("prepareGif: overflow on a later frame switches every frame to the median-cut palette", ()=>{
+    const grad = frame((x, y)=>[x * 4, y * 6, (x * 3 + y * 5) & 255]);
+    const g = R.encodeGif([{ buf: square(4), ms: 100 }, { buf: grad, ms: 100 }], { width: W, height: H });
+    assert.equal(g.exact, false);
+    const d = decodeGif(g.buffer);
+    [square(4), grad].forEach((src, i)=>{
       let worst = 0;
       for(let j = 0; j < W * H * 4; j++){ if(j % 4 === 3) continue; worst = Math.max(worst, Math.abs(d.frames[i].rgba[j] - src[j])); }
       assert.ok(worst <= 24, `frame ${i}: worst channel error ${worst}`);
@@ -314,6 +355,40 @@ describe("record.js — recordings (headless)", { skip: SKIP }, ()=>{
     const expected = 600 + (r.steps - 1) * 400 + 1200;
     const total = g.frames.reduce((s, f)=>s + f.delay * 10, 0);
     assert.ok(Math.abs(total - expected) <= expected * 0.15, `duration ${total} ms vs ${expected} ms`);
+  });
+
+  test("no --flow: the diagram's start flow (state.flow), not the first tab; the default name is sanitised", ()=>{
+    const f = path.join(dir, "startb.html");
+    let h = fs.readFileSync(FIX, "utf8");
+    h = sub(h, 'flow: "flow_a",    //', 'flow: "auth/b",    //');
+    /* a flow key with a slash in it (any object key is allowed) */
+    h = sub(sub(h, "  flow_b: {", '  "auth/b": {'), 'data-flow="flow_b"', 'data-flow="auth/b"');
+    fs.writeFileSync(f, h);
+    const r = run(REC, [f, ...SMALL, "--hold-ms=0", "--encoder=js"]);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const out = path.join(dir, "startb-auth_b.gif");
+    assert.ok(fs.existsSync(out), "recorded the start flow auth/b, next to the HTML: " + r.stdout);
+    assert.equal(fs.existsSync(path.join(dir, "startb-flow_a.gif")), false, "not the first tab");
+    assert.equal(fs.existsSync(path.join(dir, "startb-auth")), false, "no subfolder from the flow key");
+  });
+
+  test("timing: step changes within a frame of their time, total exact", async ()=>{
+    const out = path.join(dir, "timing.gif");
+    const fps = 10, I = 1000 / fps;
+    const r = await R.record({ html: FIX, flow: "flow_b", width: 480, fps, stepMs: 800, holdMs: 1000, reducedMotion: true, encoder: "js", out: [out], quiet: true });
+    const g = decodeGif(fs.readFileSync(out));
+    const starts = []; let t = 0;
+    for(const f of g.frames){ starts.push(t); t += f.delay * 10; }
+    const expected = Array.from({ length: r.steps - 1 }, (_, i)=>600 + i * 800);
+    const total = 600 + (r.steps - 1) * 800 + 1000;
+    assert.ok(Math.abs(t - total) <= 30, `GIF lasts ${t} ms, expected ${total}`);
+    assert.equal(Math.abs(r.durationMs - total) <= 30, true, `durationMs ${r.durationMs}`);
+    for(const e of expected){
+      const hit = starts.find(s=>s >= e - 30 && s <= e + I + 120);
+      assert.ok(hit !== undefined, `a step change near ${e} ms (frame starts: ${starts.join(",")})`);
+    }
+    const lastHold = t - starts[starts.length - 1];
+    assert.ok(lastHold >= 1000 - 30, `last step held ${lastHold} ms`);
   });
 
   test("--flow=nope exits 1 and lists the flows", ()=>{
@@ -457,8 +532,10 @@ describe("record.js — recordings (headless)", { skip: SKIP }, ()=>{
     const out = path.join(dir, "keep.gif");
     fs.writeFileSync(out, "precious");
     const before = fs.readdirSync(dir).sort();
+    const t = Date.now();
     const r = spawnSync(process.execPath, [REC, FIX, "--flow=flow_b", "--width=1600", "--fps=20", "--hold-ms=3000",
-      "--season=christmas", "--season-motion", "--encoder=js", "--max-mb=1", "-o", out], { cwd: dir, env: benv(), encoding: "utf8", timeout: 300000 });
+      "--season=christmas", "--season-motion", "--encoder=js", "--max-mb=1", "-o", out], { cwd: dir, env: benv(), encoding: "utf8", timeout: 240000 });
+    assert.ok(r.error === undefined, `spawn: ${r.error} after ${Date.now() - t} ms`);
     assert.equal(r.status, 3, r.stdout + r.stderr);
     assert.match(r.stdout, /note: keep\.gif was [\d.]+ MB — re-encoded at 13 fps/);
     assert.match(r.stderr, /keep\.gif would be [\d.]+ MB, over --max-mb=1 — not written/);

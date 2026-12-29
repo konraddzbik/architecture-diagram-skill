@@ -28,12 +28,16 @@ the date windows unless `CONFIG.season = "off"`.
     24 Oct–1 Nov, Christmas 1–26 Dec and New Year 27 Dec–2 Jan by the
     viewer's local date, and nothing the rest of the year. `"off"` shows no
     season and hides the button (for formal or client deliverables), unless
-    a link pins one with `#season=…`, which also shows the button. A named
+    a link pins a season with `#season=…`, which also shows the button
+    (`#season=off`, which every capture tool loads, keeps it hidden). A named
     season shows it whatever the date, unless the viewer has turned seasons
     off (a remembered "off" wins over it). SKILL.md Step 3 says when to set
     each.
-  - Viewers cycle auto → Christmas → Halloween → New Year → off with a new
-    toolbar button or `S`. A link pins one with `#season=…`, which the shared
+  - Viewers cycle auto → off → Christmas → Halloween → New Year with a new
+    toolbar button or `S`; a season the viewer didn't pick (the author's or a
+    link's) turns off with one press, so stopping the motion never runs
+    through the other animations. The button's tooltip names the next
+    setting. A link pins one with `#season=…`, which the shared
     view keeps until the viewer picks another. A named choice lasts for the
     current tab (a new tab or window starts without it); "off" is remembered
     on every diagram, so nobody gets
@@ -52,17 +56,21 @@ the date windows unless `CONFIG.season = "off"`.
     `--mode`, `--theme`, `--season`, `--view=fullscreen|page`, `--width`,
     `--fps`, `--step-ms`, `--hold-ms`, `--reduced-motion` and `--max-mb`.
     An unknown option or an out-of-range value is an error, never a silent
-    default.
+    default, and so is a season with `--view=fullscreen` (that view hides
+    it). Without `--flow` it records the diagram's start flow. The default
+    output name reduces the flow key to letters, digits, `-` and `_`.
   - GIF needs only `puppeteer-core` and Chrome, like `screenshot.js`: a
     built-in encoder (exact palette when the frames use ≤ 255 colours,
-    median cut otherwise, delta frames) writes it. ffmpeg, when found
+    median cut otherwise, delta frames) writes it, decoding each frame once
+    for every output and the lower-fps retry. ffmpeg, when found
     (`FFMPEG_PATH` or `PATH`), is used for GIF only with `--encoder=ffmpeg`
     (a 128-colour dithered palette; on the bundled diagrams its GIFs are
     15–25% larger). **WebM and MP4 need ffmpeg.** Each output is written to
     a temporary file and renamed into place when complete, so a failed or
     oversize run leaves an existing file at the `-o` path untouched.
-  - Steps are driven from Node, not by autoplay, so the timing is exact:
-    600 ms on the first step, `--step-ms` per further step, `--hold-ms` on
+  - Steps are driven from Node, not by autoplay, and Chrome's frame times
+    are mapped onto the play clock, so step changes land within about a
+    frame of their time: 600 ms on the first step, `--step-ms` per further step, `--hold-ms` on
     the last, at most 30 s. Frames come from the CDP screencast and are
     resampled as they arrive, so memory stays bounded.
   - It works on older diagrams too. Diagrams from before 1.6.0, which ignore
@@ -98,7 +106,9 @@ the date windows unless `CONFIG.season = "off"`.
 ### Tests
 - `tests/ui.test.js` covers seasonal themes:
   - the date windows at their boundaries, and `auto` under a mocked clock;
-  - precedence of link, session, stored "off" and author value, the cycle,
+  - precedence of link, session, stored "off" and author value, an
+    author-"off" diagram at `#season=off` (no button), the cycle and its
+    one-press off,
     storage, reloads and the `S` key with its guards;
   - the link: kept across steps, dropped on a click, `hashchange`;
   - reduced motion, pausing in a background tab, in fullscreen and with
@@ -119,14 +129,16 @@ the date windows unless `CONFIG.season = "off"`.
   - the PNG decoder, every filter and colour type;
   - the GIF encoder, round-tripped through a GIF reader written in the test:
     exact and median-cut palettes, merged frames, delta rectangles, delays,
-    LZW clear codes;
+    LZW clear codes, one decode per frame shared by later encodes;
   - `resample` and `downscale`;
   - recordings: size, timing, bounded memory, unknown flow, mode mismatch,
     the raw template (exit 2), an old runtime, a season, a pre-1.8.0 diagram
     asked for a season (a note, exit 0), WebM/MP4 when ffmpeg
     is found, the no-ffmpeg fallback, `--encoder=ffmpeg` without ffmpeg
     (exit 1), the built-in encoder as the GIF default, `--mode` without
-    `--flow` when the first tab is limited to another mode, the 30 s cap
+    `--flow` when the first tab is limited to another mode, the start flow
+    as the default, step timing, a season in the fullscreen view (exit 1),
+    a sanitised default file name, the 30 s cap
     (shorter steps, dropped steps, lower fps), the over-`--max-mb` exit 3
     leaving an existing file untouched, and `screenshot.js --season`.
 - `tests/spec.test.js` covers AD021, including non-plain `CONFIG` and an

@@ -5,12 +5,14 @@
  *
  * Usage:
  *   node <skill-dir>/references/record.js <architecture.html> [options]
- *     --flow=<key>          flow to play (default: the first flow tab that plays in the mode)
+ *     --flow=<key>          flow to play (default: the diagram's start flow if it plays in
+ *                           the mode, else the first flow tab that does)
  *     --mode=<key>          mode to play it in (default: the diagram's start mode)
  *     --theme=dark|light    default dark
  *     --season=off|auto|christmas|halloween|newyear   default off
  *     --season-motion       animate the seasonal theme (default: its static frame, smaller GIFs)
  *     --view=fullscreen|page  default fullscreen when --season=off, page otherwise
+ *                           (a season with --view=fullscreen exits 1: fullscreen hides it)
  *     --width=<px>          output width, 480–1600 (default 960)
  *     --viewport=WxH        CSS viewport, W 1140–1920, H 600–1400 (default 1280x800;
  *                           page view: 1280 x the height of the page down to the diagram)
@@ -22,7 +24,8 @@
  *                           smaller files); ffmpeg = a 128-colour dithered palette
  *     --max-mb=<n>          size cap for GIFs, 1–50 (default 8)
  *     -o <file> | --out=<file>   repeatable; .gif, .webm or .mp4
- *                           (default <html dir>/<html name>-<flow>.gif)
+ *                           (default <html dir>/<html name>-<flow>.gif, the flow key
+ *                           reduced to letters, digits, - and _)
  *     -q, --quiet   -h, --help
  *
  * Needs puppeteer-core (resolved from the current directory, then next to this
@@ -45,7 +48,7 @@
  *   1  failed: bad options, no driver/browser/file, the diagram script did not
  *      run, a page error, unknown flow or mode, a mode-exclusive flow asked for
  *      in another mode, a diagram too old to drive (pre-1.4 runtime), WebM/MP4
- *      without ffmpeg, or ffmpeg failed
+ *      without ffmpeg, ffmpeg failed, or a season asked for in the fullscreen view
  *   2  written, but the diagram's integrity check (archValidate) reported warnings
  *   3  a GIF stayed over --max-mb after one retry at a lower fps; it is not
  *      written (a file already at that path is left as it was)
@@ -118,6 +121,8 @@ function normalize(o){
   };
   if(!r.html) throw new RecordError("missing <architecture.html>\n" + USAGE);
   r.view = o.view === undefined || o.view === null ? (r.season === "off" ? "fullscreen" : "page") : oneOf("view", o.view, VIEWS);
+  /* the runtime pauses the seasonal layer in fullscreen and the diagram covers it */
+  if(r.view === "fullscreen" && r.season !== "off") throw new RecordError(`--season=${r.season} is not shown in the fullscreen view (the diagram covers the page); use --view=page or leave --view out`);
   if(o.maxMb === undefined) r.maxMb = 8;
   else {
     const n = Number(o.maxMb);
@@ -277,25 +282,26 @@ function decodePng(buf){
   const cur = Buffer.alloc(stride), prev = Buffer.alloc(stride);
   const out = Buffer.alloc(width * height * 4);
   for(let y = 0; y < height; y++){
-    const off = y * (stride + 1);
-    const f = raw[off];
-    for(let x = 0; x < stride; x++){
-      const v = raw[off + 1 + x];
-      const a = x >= bpp ? cur[x - bpp] : 0, b = prev[x], c = x >= bpp ? prev[x - bpp] : 0;
-      let p;
-      switch(f){
-        case 0: p = v; break;
-        case 1: p = v + a; break;
-        case 2: p = v + b; break;
-        case 3: p = v + ((a + b) >> 1); break;
-        case 4: {
-          const pp = a + b - c, pa = Math.abs(pp - a), pb = Math.abs(pp - b), pc = Math.abs(pp - c);
-          p = v + (pa <= pb && pa <= pc ? a : pb <= pc ? b : c); break;
-        }
-        default: throw new Error(`decodePng: bad filter type ${f} on row ${y}`);
+    const off = y * (stride + 1) + 1;
+    const f = raw[off - 1];
+    /* one loop per filter type (the per-byte switch made decoding the slowest part of encoding) */
+    if(f === 0) raw.copy(cur, 0, off, off + stride);
+    else if(f === 1){
+      for(let x = 0; x < bpp; x++) cur[x] = raw[off + x];
+      for(let x = bpp; x < stride; x++) cur[x] = (raw[off + x] + cur[x - bpp]) & 255;
+    } else if(f === 2){
+      for(let x = 0; x < stride; x++) cur[x] = (raw[off + x] + prev[x]) & 255;
+    } else if(f === 3){
+      for(let x = 0; x < bpp; x++) cur[x] = (raw[off + x] + (prev[x] >> 1)) & 255;
+      for(let x = bpp; x < stride; x++) cur[x] = (raw[off + x] + ((cur[x - bpp] + prev[x]) >> 1)) & 255;
+    } else if(f === 4){
+      for(let x = 0; x < bpp; x++) cur[x] = (raw[off + x] + prev[x]) & 255;   /* a = c = 0: the predictor is b */
+      for(let x = bpp; x < stride; x++){
+        const a = cur[x - bpp], b = prev[x], c = prev[x - bpp];
+        const pp = a + b - c, pa = Math.abs(pp - a), pb = Math.abs(pp - b), pc = Math.abs(pp - c);
+        cur[x] = (raw[off + x] + (pa <= pb && pa <= pc ? a : pb <= pc ? b : c)) & 255;
       }
-      cur[x] = p & 255;
-    }
+    } else throw new Error(`decodePng: bad filter type ${f} on row ${y}`);
     const o = y * width * 4;
     if(bpp === 4) cur.copy(out, o);
     else for(let x = 0, s = 0, d = o; x < width; x++, s += 3, d += 4){ out[d] = cur[s]; out[d + 1] = cur[s + 1]; out[d + 2] = cur[s + 2]; out[d + 3] = 255; }
@@ -475,57 +481,85 @@ function lzwEncode(px){
 
 const u16 = n=>[n & 255, (n >> 8) & 255];
 
+/* Decodes each distinct frame buffer once: builds the global palette (exact when
+   ≤ 255 colours, median cut otherwise) and keeps every frame's palette indices,
+   deflated, so encodeGif() never decodes a PNG again. One prep serves every
+   encode of the same frames (a lower-fps retry picks a subset of them).
+   Returns { width, height, palette, exact, indices(buf) → Uint8Array }. */
+function prepareGif(bufs, width, height){
+  const N = width * height;
+  const exact = new Map();
+  let overflow = false;
+  const count = new Uint32Array(32768), sums = new Float64Array(32768 * 3);
+  const store = new Map();   /* buf → { ex: deflated exact indices (until overflow), bins: deflated 15-bit bins } */
+  const exIdx = new Uint8Array(N), bins = new Uint16Array(N);
+  const pack = a=>zlib.deflateSync(Buffer.from(a.buffer, a.byteOffset, a.byteLength), { level: 1 });
+  for(const buf of bufs){
+    if(store.has(buf)) continue;
+    const px = frameRgba(buf, width, height);
+    let last = -1, lastIdx = 0, lastBin = 0;
+    for(let i = 0, p = 0; i < N; i++, p += 4){
+      const r = px[p], g = px[p + 1], b = px[p + 2];
+      const key = (r << 16) | (g << 8) | b;
+      if(key !== last){
+        last = key;
+        lastBin = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
+        if(!overflow){
+          let e = exact.get(key);
+          if(e === undefined){ if(exact.size >= 255) overflow = true; else { e = exact.size; exact.set(key, e); } }
+          lastIdx = e;
+        }
+      }
+      count[lastBin]++; sums[lastBin * 3] += r; sums[lastBin * 3 + 1] += g; sums[lastBin * 3 + 2] += b;
+      bins[i] = lastBin;
+      if(!overflow) exIdx[i] = lastIdx;
+    }
+    store.set(buf, { ex: overflow ? null : pack(exIdx), bins: pack(bins) });
+  }
+  if(overflow) for(const e of store.values()) e.ex = null;
+  let palette, indices;
+  if(!overflow){
+    palette = [...exact.keys()].map(k=>[k >> 16, (k >> 8) & 255, k & 255]);
+    for(const e of store.values()) e.bins = null;
+    indices = buf=>{ const e = store.get(buf); if(!e) throw new Error("prepareGif: frame not prepared"); return new Uint8Array(zlib.inflateSync(e.ex)); };
+  } else {
+    palette = medianCut(count, sums, 255);
+    const cache = new Int16Array(32768).fill(-1);
+    const nearest = bin=>{
+      const n = count[bin] || 1;
+      const cr = sums[bin * 3] / n, cg = sums[bin * 3 + 1] / n, cb = sums[bin * 3 + 2] / n;
+      let best = 0, bd = Infinity;
+      for(let i = 0; i < palette.length; i++){
+        const dr = palette[i][0] - cr, dg = palette[i][1] - cg, db = palette[i][2] - cb, d = dr * dr + dg * dg + db * db;
+        if(d < bd){ bd = d; best = i; }
+      }
+      return best;
+    };
+    indices = buf=>{
+      const e = store.get(buf);
+      if(!e) throw new Error("prepareGif: frame not prepared");
+      const raw = zlib.inflateSync(e.bins), b16 = new Uint16Array(raw.buffer, raw.byteOffset, N), idx = new Uint8Array(N);
+      for(let i = 0; i < N; i++){ const bin = b16[i]; let v = cache[bin]; if(v < 0) v = cache[bin] = nearest(bin); idx[i] = v; }
+      return idx;
+    };
+  }
+  return { width, height, palette, exact: !overflow, indices };
+}
+
 /* frames: [{buf, ms}] where buf is a PNG or width×height RGBA Buffer.
    Returns { buffer, frames, colors, exact }. Global palette (exact when ≤ 255
    colours, median cut otherwise), delta sub-rectangles with a transparent index,
-   identical frames merged, delays from the cumulative timeline. */
-function encodeGif(frames, { width, height } = {}){
+   identical frames merged, delays from the cumulative timeline. Pass prep (from
+   prepareGif over these frames or a superset) to reuse decoded frames. */
+function encodeGif(frames, { width, height, prep } = {}){
   if(!frames || !frames.length) throw new Error("encodeGif: no frames");
+  if(prep){ width = prep.width; height = prep.height; }
   if(!width || !height){
     if(isPng(frames[0].buf)){ const d = decodePng(frames[0].buf); width = d.width; height = d.height; }
     else throw new Error("encodeGif: width and height are required for RGBA frames");
   }
-  const N = width * height;
-  /* pass 1: colours */
-  const exact = new Map();
-  let overflow = false;
-  const count = new Uint32Array(32768), sums = new Float64Array(32768 * 3);
-  for(const f of frames){
-    const px = frameRgba(f.buf, width, height);
-    let last = -1;
-    for(let i = 0, p = 0; i < N; i++, p += 4){
-      const r = px[p], g = px[p + 1], b = px[p + 2];
-      const key = (r << 16) | (g << 8) | b;
-      const bin = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
-      count[bin]++; sums[bin * 3] += r; sums[bin * 3 + 1] += g; sums[bin * 3 + 2] += b;
-      if(key === last || overflow) continue;
-      last = key;
-      if(!exact.has(key)){ if(exact.size >= 255) overflow = true; else exact.set(key, exact.size); }
-    }
-  }
-  let palette, mapPixel;
-  if(!overflow){
-    palette = [...exact.keys()].map(k=>[k >> 16, (k >> 8) & 255, k & 255]);
-    mapPixel = (r, g, b)=>exact.get((r << 16) | (g << 8) | b);
-  } else {
-    palette = medianCut(count, sums, 255);
-    const cache = new Int16Array(32768).fill(-1);
-    mapPixel = (r, g, b)=>{
-      const bin = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
-      let idx = cache[bin];
-      if(idx < 0){
-        const n = count[bin] || 1;
-        const cr = count[bin] ? sums[bin * 3] / n : (r | 4), cg = count[bin] ? sums[bin * 3 + 1] / n : (g | 4), cb = count[bin] ? sums[bin * 3 + 2] / n : (b | 4);
-        let best = 0, bd = Infinity;
-        for(let i = 0; i < palette.length; i++){
-          const dr = palette[i][0] - cr, dg = palette[i][1] - cg, db = palette[i][2] - cb, d = dr * dr + dg * dg + db * db;
-          if(d < bd){ bd = d; best = i; }
-        }
-        idx = cache[bin] = best;
-      }
-      return idx;
-    };
-  }
+  if(!prep) prep = prepareGif(frames.map(f=>f.buf), width, height);
+  const palette = prep.palette;
   const head = [...Buffer.from("GIF89a", "latin1"), ...u16(width), ...u16(height), 0xf7, 0, 0];
   const pal = Buffer.alloc(256 * 3);
   palette.forEach(([r, g, b], i)=>{ pal[i * 3] = r; pal[i * 3 + 1] = g; pal[i * 3 + 2] = b; });
@@ -544,15 +578,11 @@ function encodeGif(frames, { width, height } = {}){
     written++;
     pending = null;
   };
+  let prevBuf = null;
   for(const f of frames){
-    const px = frameRgba(f.buf, width, height);
-    const idx = new Uint8Array(N);
-    let lastKey = -1, lastIdx = 0;
-    for(let i = 0, p = 0; i < N; i++, p += 4){
-      const r = px[p], g = px[p + 1], b = px[p + 2], key = (r << 16) | (g << 8) | b;
-      if(key !== lastKey){ lastKey = key; lastIdx = mapPixel(r, g, b); }
-      idx[i] = lastIdx;
-    }
+    if(prev && f.buf === prevBuf){ t += Math.max(0, Number(f.ms) || 0); continue; }   /* same buffer: extend */
+    const idx = prep.indices(f.buf);
+    prevBuf = f.buf;
     const ms = Math.max(0, Number(f.ms) || 0);
     if(!prev){
       pending = { x: 0, y: 0, w: width, h: height, transparent: false, data: lzwEncode(idx) };
@@ -581,7 +611,7 @@ function encodeGif(frames, { width, height } = {}){
   }
   flush(t);
   parts.push(Buffer.from([0x3b]));
-  return { buffer: Buffer.concat(parts), frames: written, colors: palette.length, exact: !overflow };
+  return { buffer: Buffer.concat(parts), frames: written, colors: palette.length, exact: prep.exact };
 }
 
 /* ─── ffmpeg ──────────────────────────────────────────────────────────── */
@@ -617,6 +647,16 @@ function encodeFfmpeg(ffmpeg, timeline, { width, height, fps, format, file }){
 }
 
 /* ─── recording ───────────────────────────────────────────────────────── */
+/* <html dir>/<html name>-<flow>.gif. Flow keys are any object key, so the key is
+   reduced to a safe file-name part: no folders, no ".." and nothing Windows rejects. */
+function defaultOut(abs, flow){
+  const dir = path.dirname(abs);
+  const safe = String(flow).replace(/[^A-Za-z0-9_-]+/g, "_").replace(/^_+|_+$/g, "") || "flow";
+  const file = path.join(dir, `${path.basename(abs, path.extname(abs))}-${safe}.gif`);
+  if(path.dirname(file) !== dir) throw new RecordError(`cannot build an output name from flow "${flow}"; pass -o`);
+  return file;
+}
+
 const sleep = ms=>new Promise(r=>setTimeout(r, ms));
 const SCRIPT_DID_NOT_RUN = "The diagram script did not run (window.archValidate is missing). Check for an unescaped </script>,\n" +
   "  a `<!--` followed by `<script` inside a JS string (write `<\\!--`), or a syntax error.";
@@ -714,7 +754,10 @@ async function record(input){
     } else {
       const s = await page.evaluate(motion=>window.archSeason(motion ? undefined : { motion: false }), o.seasonMotion);
       seasonActive = (s && s.active) || "off";
+      if(o.season === "auto" && seasonActive === "off") note("--season=auto: no season today, so nothing seasonal is shown");
     }
+    if(o.seasonMotion && seasonActive === "off") note("--season-motion has no effect without a season");
+    else if(o.seasonMotion && o.reducedMotion) note("--season-motion has no effect with --reduced-motion (the decorations stay still)");
 
     /* view */
     let view = o.view;
@@ -758,17 +801,21 @@ async function record(input){
 
     const outW = o.width, outH = Math.round(H * o.width / W);
     const I = 1000 / fps;
-    /* capture: frames are bucketed per tick as they arrive (only the latest per tick is kept) */
+    /* capture: frames are bucketed per tick as they arrive (only the latest per tick is kept).
+       Timestamps stay on the capture clock (Chrome's frame time; Date.now() for screenshots).
+       skew = max(frame time − receive time) estimates capture clock − Date clock (the
+       smallest delivery lag wins), so the start of play (t0, Date clock) maps onto frames. */
     const kept = [];
-    let retainedMax = 0, origin = null, lastRecv = 0, lastTs = 0, frameCount = 0;
-    const keep = (buf, tsAbs, recv)=>{
-      if(origin === null) origin = tsAbs;
-      const ts = Math.max(lastTs, tsAbs - origin);
-      lastTs = ts; lastRecv = recv; frameCount++;
-      const bucket = Math.ceil(ts / I - 1e-9);
+    let retainedMax = 0, frameCount = 0, lastAbs = -Infinity, skew = -Infinity, base = null;
+    const keep = (buf, tsAbs, recv, lagged)=>{
+      tsAbs = Math.max(lastAbs, tsAbs);
+      lastAbs = tsAbs; frameCount++;
+      skew = lagged ? Math.max(skew, tsAbs - recv) : 0;
+      /* before play starts every frame shares one bucket: only the latest is kept */
+      const bucket = base === null ? -1 : Math.max(-1, Math.ceil((tsAbs - base) / I - 1e-9));
       const tail = kept[kept.length - 1];
-      if(tail && tail.bucket === bucket){ tail.buf = buf; tail.ts = ts; }
-      else kept.push({ ts, buf, bucket });
+      if(tail && tail.bucket === bucket){ tail.buf = buf; tail.abs = tsAbs; }
+      else kept.push({ abs: tsAbs, buf, bucket });
       if(kept.length > retainedMax) retainedMax = kept.length;
     };
     const cdp = emu;   /* same session as the metrics override, or the screencast ignores it */
@@ -778,7 +825,7 @@ async function record(input){
       cdp.send("Page.screencastFrameAck", { sessionId: ev.sessionId }).catch(()=>{});
       if(!screencasting) return;
       const ts = ev.metadata && typeof ev.metadata.timestamp === "number" ? ev.metadata.timestamp * 1000 : recv;
-      keep(Buffer.from(ev.data, "base64"), ts, recv);
+      keep(Buffer.from(ev.data, "base64"), ts, recv, true);
     });
     await page.evaluate(()=>{
       const d = document.createElement("div");
@@ -806,7 +853,7 @@ async function record(input){
         while(shooting){
           const t = Date.now();
           const buf = await page.screenshot({ type: "png" }).catch(()=>null);
-          if(buf) keep(Buffer.from(buf), t, Date.now());
+          if(buf) keep(Buffer.from(buf), t, Date.now(), false);
           await sleep(Math.max(0, I / 2 - (Date.now() - t)));
         }
       })();
@@ -818,32 +865,40 @@ async function record(input){
     const show = i=>page.evaluate(s=>{ state.step = s; applyStep(); }, steps[i]);
     /* deadlines, not chained sleeps: a slow evaluate round trip must not stretch the recording */
     const t0 = Date.now();
+    base = t0 + skew;   /* provisional (bucketing only); refined from every frame at the end */
     const until = ms=>sleep(Math.max(0, t0 + ms - Date.now()));
     await show(0);
     for(let i = 1; i < n; i++){ await until(LIMITS.leadMs + (i - 1) * stepMs); await show(i); }
     await until(totalMs);
     const stopAt = Date.now();
-    let endTs;
-    if(shooter){ shooting = false; await shooter; endTs = lastTs + (stopAt - lastRecv); }
+    if(shooter){ shooting = false; await shooter; }
     else {
       screencasting = false;
       await cdp.send("Page.stopScreencast").catch(()=>{});
-      endTs = lastTs + (stopAt - lastRecv);
     }
     if(pageErrors.length) throw new RecordError("JavaScript errors on the page during recording:\n  ✗ " + pageErrors.join("\n  ✗ "));
     if(!kept.length) throw new RecordError("no frames were captured");
+    /* the timeline starts at show(0) and ends at stopAt: the last frame before t0 opens it
+       (the page already showed step 1), later frames sit at their time since t0 */
+    const start = t0 + skew, endTs = stopAt - t0;
+    let first = 0;
+    for(let i = 0; i < kept.length; i++) if(kept[i].abs <= start) first = i;
+    kept.splice(0, first);
+    kept.forEach((k, i)=>{ k.ts = i === 0 ? 0 : Math.min(endTs, Math.max(0, k.abs - start)); });
     await browser.close().catch(()=>{});
 
     /* encode */
-    const outs = o.out.length ? o.out : [{ file: path.join(path.dirname(abs), `${path.basename(abs, path.extname(abs))}-${flow}.gif`), format: "gif" }];
+    const outs = o.out.length ? o.out : [{ file: defaultOut(abs, flow), format: "gif" }];
     const outputs = [];
     let oversize = null, gifFrames = 0;
     /* encode into a temporary file in the destination folder (same extension, so
        ffmpeg picks the format); it is renamed over dest.file only once it is final */
+    let prep = null;   /* frames are decoded once, for every GIF output and the retry */
     const encodeTo = (dest, f, tmp)=>{
       const timeline = resample(kept, f, endTs);
       if(dest.format === "gif" && o.encoder !== "ffmpeg"){
-        const g = encodeGif(timeline, { width: outW, height: outH });
+        if(!prep) prep = prepareGif(kept.map(k=>k.buf), outW, outH);
+        const g = encodeGif(timeline, { prep });
         fs.writeFileSync(tmp, g.buffer);
         return { frames: g.frames, encoder: "js" };
       }
@@ -889,7 +944,7 @@ async function record(input){
   }
 }
 
-module.exports = { record, parseArgs, encodeGif, decodePng, encodePng, resample, downscale, LIMITS, RecordError };
+module.exports = { record, parseArgs, defaultOut, encodeGif, prepareGif, decodePng, encodePng, resample, downscale, LIMITS, RecordError };
 
 /* ─── CLI ─────────────────────────────────────────────────────────────── */
 if(require.main === module){

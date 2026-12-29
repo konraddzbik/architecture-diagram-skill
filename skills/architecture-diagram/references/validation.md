@@ -127,17 +127,17 @@ It plays one flow step by step (600 ms on the first step, `--step-ms` per furthe
 
 | Option | Default | |
 |---|---|---|
-| `--flow=<key>`, `--mode=<key>` | first flow tab that plays in the mode, start mode | an unknown key, or a mode-exclusive `--flow` in another `--mode`, exits `1` |
+| `--flow=<key>`, `--mode=<key>` | the diagram's start flow (`state.flow`) if it plays in the mode, else the first flow tab that does; start mode | an unknown key, or a mode-exclusive `--flow` in another `--mode`, exits `1` |
 | `--theme=dark\|light` | `dark` | |
 | `--season=off\|auto\|christmas\|halloween\|newyear` | `off` | `--season-motion` animates it (default: its still frame, smaller files) |
-| `--view=fullscreen\|page` | `fullscreen`, or `page` with a season | |
+| `--view=fullscreen\|page` | `fullscreen`, or `page` with a season | a season with `--view=fullscreen` exits `1`: the fullscreen view hides seasonal themes |
 | `--width=480–1600`, `--viewport=WxH` (W 1140–1920, H 600–1400) | `960`; `1280x800` in fullscreen view, 1280 × the page height down to the diagram (clamped to 600–1400) in page view | |
 | `--fps=1–20`, `--step-ms=400–5000`, `--hold-ms=0–5000` | `12`, `1600`, `1200` | |
 | `--encoder=auto\|js\|ffmpeg`, `--max-mb=1–50` | `auto`, `8` | GIF only; `auto` = `js` (built-in); `--encoder=ffmpeg` without ffmpeg exits `1` |
-| `-o <file>` / `--out=<file>` | `<name>-<flow>.gif` next to the HTML | repeatable; `.gif`, `.webm`, `.mp4` |
+| `-o <file>` / `--out=<file>` | `<name>-<flow>.gif` next to the HTML (the flow key reduced to letters, digits, `-` and `_`) | repeatable; `.gif`, `.webm`, `.mp4` |
 | `--reduced-motion`, `-q`, `-h` | | |
 
-An unknown option or an out-of-range value exits `1`; nothing falls back silently.
+An unknown option or an out-of-range value exits `1`; nothing falls back silently. `--season-motion` without a visible season, or with `--reduced-motion`, prints a note. Step changes land within about one frame of their time (the screencast's own frame times are mapped onto the play clock).
 
 | Exit | Meaning |
 |---|---|
