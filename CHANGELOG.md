@@ -68,10 +68,11 @@ the date windows unless `CONFIG.season = "off"`.
     15–25% larger). **WebM and MP4 need ffmpeg.** Each output is written to
     a temporary file and renamed into place when complete, so a failed or
     oversize run leaves an existing file at the `-o` path untouched.
-  - Steps are driven from Node, not by autoplay, and Chrome's frame times
-    are mapped onto the play clock, so step changes land within about a
-    frame of their time: 600 ms on the first step, `--step-ms` per further step, `--hold-ms` on
-    the last, at most 30 s. Frames come from the CDP screencast and are
+  - Steps are driven from Node, not by autoplay. The page stamps when each
+    step was applied, and each stretch between stamps is mapped onto its slot,
+    so every step lasts exactly its time in the GIF even when a slow host
+    applies it late: 600 ms on the first step, `--step-ms` per further step,
+    `--hold-ms` on the last, at most 30 s. Frames come from the CDP screencast and are
     resampled as they arrive, so memory stays bounded.
   - It works on older diagrams too. Diagrams from before 1.6.0, which ignore
     the link, are driven through their flow and mode pickers. A diagram from

@@ -861,15 +861,19 @@ async function record(input){
       while(frameCount === 0 && Date.now() - w0 < 3000) await sleep(20);
     }
 
-    /* play, driven from Node */
-    const show = i=>page.evaluate(s=>{ state.step = s; applyStep(); }, steps[i]);
+    /* play, driven from Node. The page stamps when each step was applied (Date clock);
+       on a slow host a step can land late, so the timeline below is retimed per segment. */
+    const show = i=>page.evaluate(s=>{ state.step = s; applyStep(); return Date.now(); }, steps[i]);
     /* deadlines, not chained sleeps: a slow evaluate round trip must not stretch the recording */
     const t0 = Date.now();
     base = t0 + skew;   /* provisional (bucketing only); refined from every frame at the end */
     const until = ms=>sleep(Math.max(0, t0 + ms - Date.now()));
+    const marks = [t0];
     await show(0);
-    for(let i = 1; i < n; i++){ await until(LIMITS.leadMs + (i - 1) * stepMs); await show(i); }
+    for(let i = 1; i < n; i++){ await until(LIMITS.leadMs + (i - 1) * stepMs); marks.push(await show(i)); }
     await until(totalMs);
+    /* the last step is held for at least --hold-ms of real time, even if it landed late */
+    if(n > 1) await sleep(Math.max(0, marks[n - 1] + o.holdMs - Date.now()));
     const stopAt = Date.now();
     if(shooter){ shooting = false; await shooter; }
     else {
@@ -878,13 +882,27 @@ async function record(input){
     }
     if(pageErrors.length) throw new RecordError("JavaScript errors on the page during recording:\n  ✗ " + pageErrors.join("\n  ✗ "));
     if(!kept.length) throw new RecordError("no frames were captured");
-    /* the timeline starts at show(0) and ends at stopAt: the last frame before t0 opens it
-       (the page already showed step 1), later frames sit at their time since t0 */
-    const start = t0 + skew, endTs = stopAt - t0;
+    /* the timeline starts at show(0) and ends at totalMs: the last frame before t0 opens it
+       (the page already showed step 1). Real segment k (between the moments step k and k+1
+       were applied, on the capture clock) maps linearly onto its nominal slot, so each step
+       lasts exactly its time in the GIF however late the host applied it. */
+    const real = marks.map(m=>m + skew).concat(stopAt + skew);
+    const nom = [0];
+    for(let i = 1; i < n; i++) nom.push(LIMITS.leadMs + (i - 1) * stepMs);
+    nom.push(totalMs);
+    for(let i = 1; i < real.length; i++) real[i] = Math.max(real[i], real[i - 1] + 1);
+    const retime = abs=>{
+      if(abs <= real[0]) return 0;
+      for(let k = 0; k < real.length - 1; k++){
+        if(abs < real[k + 1]) return nom[k] + (abs - real[k]) * (nom[k + 1] - nom[k]) / (real[k + 1] - real[k]);
+      }
+      return totalMs;
+    };
+    const start = real[0], endTs = totalMs;
     let first = 0;
     for(let i = 0; i < kept.length; i++) if(kept[i].abs <= start) first = i;
     kept.splice(0, first);
-    kept.forEach((k, i)=>{ k.ts = i === 0 ? 0 : Math.min(endTs, Math.max(0, k.abs - start)); });
+    kept.forEach((k, i)=>{ k.ts = i === 0 ? 0 : Math.min(endTs, Math.max(0, retime(k.abs))); });
     await browser.close().catch(()=>{});
 
     /* encode */
