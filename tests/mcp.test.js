@@ -256,6 +256,14 @@ if(SKIP && process.env.CI) throw new Error("MCP view test " + SKIP);
 
 /* Host page: a sandboxed iframe (srcdoc, like most hosts) answering the view's
    ui/initialize, then sending the tool result; it logs what the view sends. */
+/* poll the view's fullscreen class (slow CI runners need more than a fixed sleep) */
+async function fsSettles(frame, want, ms = 3000){
+  const t0 = Date.now();
+  let v;
+  while((v = await frame.evaluate(() => document.body.classList.contains("is-fullscreen"))) !== want && Date.now() - t0 < ms)
+    await new Promise(r => setTimeout(r, 50));
+  return v;
+}
 async function hostWith(browser, viewerHtml, toolResult, opts){
   opts = Object.assign({ modes: ["inline", "fullscreen"], grant: null, startMode: "inline" }, opts);
   const page = await browser.newPage();
@@ -360,10 +368,10 @@ describe("MCP Apps view (viewer.html) in a mock host", { skip: SKIP }, ()=>{
     const post = msg => h.page.evaluate(m => document.getElementById("f").contentWindow.postMessage(m, "*"), msg);
     await post({ jsonrpc: "2.0", method: "ui/notifications/host-context-changed", params: { displayMode: "fullscreen" } });
     await new Promise(r => setTimeout(r, 150));
-    assert.equal(await fr.evaluate(() => document.body.classList.contains("is-fullscreen")), true);
+    assert.equal(await fsSettles(fr, true), true);
     await post({ jsonrpc: "2.0", method: "ui/notifications/host-context-changed", params: { displayMode: "inline" } });
     await new Promise(r => setTimeout(r, 150));
-    assert.equal(await fr.evaluate(() => document.body.classList.contains("is-fullscreen")), false);
+    assert.equal(await fsSettles(fr, false), false);
     await post({ jsonrpc: "2.0", id: 97, method: "ui/some-future-request", params: {} });
     await new Promise(r => setTimeout(r, 150));
     const resp = (await h.log()).find(m => m.id === 97);
@@ -383,7 +391,7 @@ describe("MCP Apps view (viewer.html) in a mock host", { skip: SKIP }, ()=>{
     const h2 = await hostWith(browser, viewer, call("show_architecture_diagram", { path: "architecture.html" }), { startMode: "fullscreen" });
     const fr2 = await h2.frame();
     await new Promise(r => setTimeout(r, 200));
-    assert.equal(await fr2.evaluate(() => document.body.classList.contains("is-fullscreen")), true);
+    assert.equal(await fsSettles(fr2, true), true);
     assert.deepEqual((await h2.log()).filter(m => m.method === "ui/request-display-mode"), []);
     await h2.page.close();
   });
