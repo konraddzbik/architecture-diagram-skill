@@ -31,6 +31,7 @@ Every finding carries a rule code, a fix hint, and where it applies (the node id
 | `AD015` | error | Flow without steps; step that isn't an object; step without `title`/`color`, undefined color variable, a text field that isn't text, unsupported `parallel` |
 | `AD016`–`AD019` | warning | Per-mode keys or `data-*-<mode>` that match no mode, unknown `data-modes`/`onlyMode`, a step that can never play, bad `state.mode`/`state.flow` |
 | `AD020` | error | Leftover `{{PLACEHOLDER}}` |
+| `AD021` | warning | `CONFIG.season` is not a seasonal theme — use one of `auto`, `off`, `christmas`, `halloween`, `newyear` (the page treats anything else as `auto`) |
 | `AD030` | warning | More than 12 nodes visible at once |
 | `AD031` | warning | Two wires of one flow cross (straight-line estimate on the authored grid) |
 | `AD032` | warning | Nodes < 24% apart in a row, or past `left` 78% / `top` 70% — they overlap or clip at 1280px |
@@ -105,12 +106,45 @@ NODE_PATH=/tmp/arch-shot/node_modules node <skill-dir>/references/screenshot.js 
 
 Set `PUPPETEER_EXECUTABLE_PATH=/path/to/chrome` if the browser isn't found automatically.
 
+Captures pin the seasonal theme to `off` (through `#season=off`), so they don't depend on today's date. Add `--season=christmas` (or `halloween`, `newyear`, `auto`) to check how a seasonal theme looks; an invalid value exits `1`. Diagrams from before v1.8.0 have no seasonal themes and ignore it.
+
 **Look at the canvas captures** (read the PNGs) — exit 0 doesn't prove the layout:
 - No two tiles overlap, and no tile is cut off at the right or bottom edge of the canvas.
 - Wires between neighbors are long enough to see, and their step-number labels don't pile up.
 - Every flow's path reads left to right, without needless crossings.
 
 If tiles overlap or clip, re-place them on the grid in `flow-design-patterns.md` → "The four-column canvas".
+
+### Recording a flow as a GIF — `record.js`
+
+Not a check, but it uses the same driver and browser. Only when the user wants a clip (SKILL.md Step 6b):
+
+```bash
+NODE_PATH=/tmp/arch-shot/node_modules node <skill-dir>/references/record.js architecture.html --flow=ask -o ask.gif
+```
+
+It plays one flow step by step (600 ms on the first step, `--step-ms` per further step, `--hold-ms` on the last; at most 30 s) and writes the result. GIF needs nothing else — there is a built-in encoder. `.webm` and `.mp4` need ffmpeg (`FFMPEG_PATH`, or `ffmpeg` on `PATH`), which is also used for GIF when present because its files are smaller.
+
+| Option | Default | |
+|---|---|---|
+| `--flow=<key>`, `--mode=<key>` | first flow tab, start mode | an unknown key, or a mode-exclusive flow in another mode, exits `1` |
+| `--theme=dark\|light` | `dark` | |
+| `--season=off\|auto\|christmas\|halloween\|newyear` | `off` | `--season-motion` animates it (default: its still frame, smaller files) |
+| `--view=fullscreen\|page` | `fullscreen`, or `page` with a season | |
+| `--width=480–1600`, `--viewport=WxH` | `960`, `1280x800` | |
+| `--fps=1–20`, `--step-ms=400–5000`, `--hold-ms=0–5000` | `12`, `1600`, `1200` | |
+| `--encoder=auto\|js\|ffmpeg`, `--max-mb=1–50` | `auto`, `8` | GIF only |
+| `-o <file>` / `--out=<file>` | `<name>-<flow>.gif` next to the HTML | repeatable; `.gif`, `.webm`, `.mp4` |
+| `--reduced-motion`, `-q`, `-h` | | |
+
+An unknown option or an out-of-range value exits `1`; nothing falls back silently.
+
+| Exit | Meaning |
+|---|---|
+| `0` | Written, clean |
+| `1` | Failed: bad options, no driver/browser/file, the diagram script did not run, a page error, unknown flow or mode, a diagram too old to drive (pre-1.4 runtime), WebM/MP4 without ffmpeg, ffmpeg failed |
+| `2` | Written, but the page's integrity check reported warnings — fix them (as for `screenshot.js`) |
+| `3` | The GIF stayed over `--max-mb` after one retry at a lower fps and was deleted — lower `--fps`, `--width` or `--step-ms` |
 
 ---
 

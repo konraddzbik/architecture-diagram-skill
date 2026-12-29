@@ -1,6 +1,6 @@
 ---
 name: architecture-diagram
-version: 1.7.0
+version: 1.8.0
 description: "Build interactive, click-through architecture diagrams for software systems — a self-contained single HTML file with animated step-by-step flows, mode toggles (dev/prod, offline/online, v1/v2), dark/light theme, and a side panel with payload details, plus a companion markdown description. Use when the user wants to visualize or design a system: architecture diagram, service map, data flow, RAG/agentic flow, microservices topology, integration diagram, CI/CD or data/ETL pipeline, multi-agent system, or onboarding diagram — or to design a new service's flows before building. Natural-language triggers: 'I'm building X, what should the flow look like', 'pokaż jak działa system', 'diagram architektury', 'wizualizacja systemu', 'klikany diagram'. Do NOT use for static diagrams that belong inline (Mermaid/PlantUML), slide decks, or printable/PDF handouts — this produces interactive HTML for browser consumption."
 license: MIT
 ---
@@ -28,7 +28,7 @@ Build single-file, drop-in HTML pages that let workshop attendees, clients, or n
 
 The differentiator is **interactivity + sequenced data flow**: if the value is "click through it and watch what happens", use this skill; if you need a static image, a slide, or an inline diagram, use Mermaid instead. (Already have an interactive diagram and also want it static? `references/spec.js export` turns it into Mermaid or draw.io — see Step 5.)
 
-**Scope.** The skill writes two files (`architecture.html`, `architecture.md`) and reads only what you point it at. The bundled Node tools need no `npm install`, read only the file they are given and send nothing anywhere: `references/spec.js` and `mcp/server.js` parse a diagram without executing it; `references/screenshot.js` opens it in headless Chrome for a preview, and the MCP view runs it in the chat host's sandboxed frame. The generated page makes one network request, to Google Fonts (optional; it renders without them), and a Content Security Policy blocks everything else.
+**Scope.** The skill writes two files (`architecture.html`, `architecture.md`) and reads only what you point it at. The bundled Node tools need no `npm install`, read only the file they are given and send nothing anywhere: `references/spec.js` and `mcp/server.js` parse a diagram without executing it; `references/screenshot.js` opens it in headless Chrome for a preview, `references/record.js` plays one flow there and writes a GIF, and the MCP view runs it in the chat host's sandboxed frame. The generated page makes one network request, to Google Fonts (optional; it renders without them), and a Content Security Policy blocks everything else.
 
 ---
 
@@ -95,6 +95,8 @@ Copy `assets/template.html` to the working directory. It's a fully working drop-
 5. **The `flows` object in JS** — one entry per scenario, each with an ordered `steps[]` array. Keep it plain data (no variables, function calls or regexes — `spec.js` reads it without running it). Set `state.mode` / `state.flow` to the keys you want shown first (an unknown key falls back to the first button and logs a warning).
 6. **`SOURCE` + evidence** (grounded diagrams, see Step 1) — `SOURCE.repo`/`commit` below `flows`, `data-src`/`data-assumed` on nodes, `src`/`assumed` on steps. Refs are `path`, `path:line` or `path:start-end`; several → `;`-separated in the attribute, an array in a step.
 
+**Seasonal themes.** `CONFIG.season` (top of the script) defaults to `"auto"`: Halloween, Christmas and New Year decorations appear around the page in their date windows, never over the diagram. Set `"off"` when the user says the diagram is a formal or client deliverable, or that it will go into a document or a deck. Set a named season (`"christmas"`, `"halloween"`, `"newyear"`) only when asked.
+
 Always edit the `.legend`: one item per role you use, labelled with what that color means in your system (e.g. `compute` → "Worker"); delete the rest. Recolor `:root` CSS variables only for a restyle. After editing, search the file for `{{[A-Z]` (regex) — a correctly filled file has zero matches.
 
 Don't reinvent the CSS, the player, the SVG wire renderer, or the side panel — they all work.
@@ -141,6 +143,16 @@ When the user asks for draw.io / diagrams.net (to edit by hand, or for Confluenc
 
 Tell the user where the files were saved and how to open them (`open architecture.html` on macOS, `xdg-open architecture.html` on Linux, or just open in browser). If `present_files` is available (Claude.ai), call it to display the HTML first, then the markdown. If the `show_architecture_diagram` tool is available (this skill's MCP server, `mcp/server.js`), call it with the file's path — in hosts that support MCP Apps (Claude Desktop, VS Code Copilot, ChatGPT, Goose, Cursor) the diagram opens interactively inside the conversation; pass `flow`, `mode` and `step` to open on the step you are talking about.
 
+### Step 6b — Offer a GIF (only when it helps)
+
+When the user mentions Slack, a PR, a README, a release note, a marketplace listing or "show someone", or asks for a video, demo, clip or animation, offer one GIF per key flow (needs `puppeteer-core` + Chrome, like `screenshot.js`):
+
+```bash
+node <skill-dir>/references/record.js architecture.html --flow=<key> -o <key>.gif
+```
+
+Use `--theme=light` when it goes into a light document. GIF needs nothing else; `-o <key>.webm` / `.mp4` need ffmpeg. Never record unprompted. Exit codes are as in Step 4 (`1` = failed, `2` = written but the page reported warnings), plus `3` = still over `--max-mb` (default 8) after one retry, so lower `--fps`, `--width` or `--step-ms`. All options are in `references/validation.md`.
+
 ---
 
 ## File reference
@@ -153,7 +165,8 @@ Tell the user where the files were saved and how to open them (`open architectur
 | `references/component-library.md` | When building the nodes list. Copy-paste node snippets for User/API/Service/DB/Queue/Cache/LLM/Cron/External/etc. with proper roles and icons. |
 | `references/spec.js` | **Step 4** (`lint`), when updating a diagram (`extract`, `diff`), and for static copies (`export --mermaid` / `--drawio`, Step 5). Zero-dependency Node tool. |
 | `mcp/server.js`, `mcp/viewer.html` | Not read during generation. An optional MCP server (zero dependencies) that shows a finished diagram inline in MCP Apps hosts and lints it; setup in the repo README. |
-| `references/validation.md` | **Step 4.** `spec.js` rule codes and diffing, how to run `references/screenshot.js` (headless-Chrome previews + lint) and its exit codes, browser-console fallback. |
+| `references/record.js` | **Step 6b**, only when the user wants a GIF/clip of a flow. Plays one flow in headless Chrome and writes a GIF (built-in encoder) or WebM/MP4 (ffmpeg). |
+| `references/validation.md` | **Step 4.** `spec.js` rule codes and diffing, how to run `references/screenshot.js` (headless-Chrome previews + lint) and its exit codes, `record.js` options and exit codes, browser-console fallback. |
 | `examples/rag-eskadra-bielik.json` | Reference example: a real RAG system with 5 flows and offline/online modes. Read for topology layout, offline/online mode design (per-node tech/port swapping), and flow decomposition via `step_outline`. Payload/chip conventions are in the sections below, not the examples. |
 | `examples/auth-oauth2.json` | Reference example: an OAuth2 + session flow with dev/prod modes. Shows redirect flows and external IdP nodes. |
 | `examples/event-driven.json` | Reference example: event-driven microservices with Kafka, showing async fan-out flows. |
@@ -205,7 +218,7 @@ When a user picks a flow tab and lands on step N, every node and wire is classif
 
 ## Interaction model
 
-The diagram supports six ways to interact, in increasing order of viewer expertise:
+The diagram supports seven ways to interact, in increasing order of viewer expertise:
 
 | Interaction | What happens | Who uses it |
 |---|---|---|
@@ -213,7 +226,8 @@ The diagram supports six ways to interact, in increasing order of viewer experti
 | Click Next/Prev (or →/←, Space) | Advance/rewind one step; Play at the end restarts the flow | Workshop attendees walking through |
 | **Click a node** | Jump to the first step where this node appears | Curious viewers exploring |
 | **Drag a node** (mouse/pen) or **Shift+Arrows** on a focused node | Reposition the node on the canvas; wires redraw live; layout saved per browser | Layout tweakers / presenters |
-| **Share a view** | The URL hash tracks flow, mode and step (`#flow=ask&mode=online&step=3`); copy the address bar to send someone that exact step | Reviewers, async walkthroughs |
+| **Share a view** | The URL hash tracks flow, mode and step (`#flow=ask&mode=online&step=3`; add `&season=off` or a season name to pin the seasonal theme); copy the address bar to send someone that exact step | Reviewers, async walkthroughs |
+| **Seasonal theme (S / season button)** | Cycles auto → Christmas → Halloween → New Year → off. A named choice lasts for the browser session, "off" is remembered; hidden when `CONFIG.season` is `"off"` | Viewers who want it plain (or festive) |
 | **Fullscreen (F)** | Canvas fills the screen with the controls bar on top, flow tabs at the bottom, and the side panel as an overlay; Escape or the same button exits | Workshop presenters |
 
 **Node click vs drag.** A 5px movement threshold distinguishes a click (jump to step) from a drag (reposition). On touch screens nodes are tap-to-jump only, so swiping over a node still scrolls the page.
@@ -325,7 +339,9 @@ If a user asks for something the template doesn't support, here's the difficulty
 | Layout reset | built-in | Press `R` or click the ↻ button (appears after any drag). |
 | Progress bar | built-in | Thin bar below player shows step position in current flow. |
 | Flow note line | built-in | Set `note` on a flow (and `onlineNote` on an `onlyMode` flow); it renders under the player. |
-| Reduced motion | built-in | Honors `prefers-reduced-motion`: the flying packet is hidden and transitions collapse. |
+| Reduced motion | built-in | Honors `prefers-reduced-motion`: the flying packet is hidden, transitions collapse, seasonal decorations stay still. |
+| Seasonal themes | built-in | `CONFIG.season`: `"auto"` (date windows), `"off"`, or a named season (Step 3). Decorative only: no node, wire or panel color changes. |
+| GIF of a flow | built-in tool | `references/record.js` (Step 6b). |
 | Shareable link to a step | built-in | The URL hash keeps `flow`, `mode`, `step` (1-based); invalid values are ignored. |
 | Evidence / provenance | built-in | `SOURCE` + `data-src` / `src` (Step 1 → grounding protocol). Assumed parts render dashed. |
 | Parallel steps (two simultaneous wires) | not yet | Not supported by the player (the lint rejects `parallel`). Write consecutive steps and say "in parallel" in `desc`. |

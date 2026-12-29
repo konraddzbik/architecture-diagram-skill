@@ -39,22 +39,49 @@ const SKIP = (!puppeteer || !CHROME)
   : false;
 if(SKIP && process.env.CI) throw new Error("UI tests " + SKIP);
 
-const { LONG_LINE, SECRET, buildFixture, buildGrounded, REPO, COMMIT } = require("./fixture.js");
+const { LONG_LINE, SECRET, buildFixture, buildGrounded, REPO, COMMIT, sub } = require("./fixture.js");
 const SPEC = require("../skills/architecture-diagram/references/spec.js");
 
 /* ─── browser helpers ───────────────────────────────────────────────── */
 let browser, tmpDir, FIXTURE, GROUNDED;
 const sleep = ms=>new Promise(r=>setTimeout(r, ms));
 
-async function open(file, { w = 1440, h = 900, theme = "dark", touch = false } = {}){
+/* Seasonal themes default to "auto" (date windows), so every test pins the season:
+   `season` = "off" (default) stores the viewer's "off", a named season / "auto" is the
+   tab's session choice, null leaves storage clean. Seeded once per browser context
+   (a reload keeps what the page stored). `date` = [y, m0, d] fixes new Date() / Date.now(). */
+async function open(file, { w = 1440, h = 900, theme = "dark", touch = false, season = "off", reduced = false, date = null, hash = "", noFonts = false } = {}){
   const ctx = await browser.createBrowserContext();   /* fresh localStorage per test */
   const page = await ctx.newPage();
   const errors = [];
   page.on("pageerror", e=>errors.push("pageerror: " + e.message));
   page.on("console", m=>{ if(m.type() === "error") errors.push("console: " + m.text()); });
-  await page.emulateMediaFeatures([{ name:"prefers-color-scheme", value: theme }]);
+  await page.emulateTimezone("Europe/Warsaw");
+  if(noFonts){   /* system fonts only: a web font landing mid-test would shift the layout by a pixel */
+    await page.setRequestInterception(true);
+    page.on("request", r=>{ if(/^https?:/.test(r.url())) r.abort(); else r.continue(); });
+  }
+  if(season !== null) await page.evaluateOnNewDocument(s=>{
+    try{
+      if(!sessionStorage.__seasonSeeded){
+        if(s === "off") localStorage.setItem("arch-season", "off"); else sessionStorage.setItem("arch-season", s);
+        sessionStorage.__seasonSeeded = "1";
+      }
+    }catch(e){}
+  }, season);
+  if(date) await page.evaluateOnNewDocument(([y, m, d])=>{
+    const RealDate = Date, fixed = new RealDate(y, m, d, 12).getTime();
+    function MockDate(...a){
+      if(!new.target) return RealDate();
+      return a.length ? new RealDate(...a) : new RealDate(fixed);
+    }
+    MockDate.prototype = RealDate.prototype;
+    MockDate.now = ()=>fixed; MockDate.UTC = RealDate.UTC; MockDate.parse = RealDate.parse;
+    window.Date = MockDate;
+  }, date);
+  await page.emulateMediaFeatures([{ name:"prefers-color-scheme", value: theme }, { name:"prefers-reduced-motion", value: reduced ? "reduce" : "no-preference" }]);
   await page.setViewport({ width:w, height:h, isMobile:touch, hasTouch:touch });
-  await page.goto(pathToFileURL(file).href);
+  await page.goto(pathToFileURL(file).href + hash);
   await page.waitForFunction(()=>typeof window.archValidate === "function" && document.querySelector("#wires .wire"), { timeout:5000 });
   await sleep(150);
   return { page, errors, close: ()=>ctx.close() };
@@ -393,9 +420,9 @@ describe("architecture-diagram template (headless)", { skip: SKIP }, ()=>{
     assert.deepEqual(errors.filter(e=>e.startsWith("pageerror")), []);
   });
 
-  for(const theme of ["dark", "light"]){
-    test(`text contrast >= 4.5:1 (${theme} theme)`, async ()=>{
-      const { page, close } = await open(GROUNDED, { theme });   /* grounded: evidence rows are measured too */
+  for(const season of ["off", "christmas", "halloween", "newyear"]) for(const theme of ["dark", "light"]){
+    test(`text contrast >= 4.5:1 (${theme} theme, season ${season})`, async ()=>{
+      const { page, close } = await open(GROUNDED, { theme, season });   /* grounded: evidence rows are measured too */
       const r = await page.evaluate(async ()=>{
         go(+1);                                         /* active, active-from, participant and preview labels */
         await new Promise(r=>setTimeout(r, 400));
@@ -435,11 +462,21 @@ describe("architecture-diagram template (headless)", { skip: SKIP }, ()=>{
           const r = ratio(fg, halo);
           if(r < 4.5) fails.push(`${t.getAttribute("class")} "${t.textContent}" ${r.toFixed(2)}`);
         });
-        return { light: document.body.classList.contains("light"), fails };
+        /* seasonal title accent: every gradient stop >= 3:1 on --bg, still clipped to the text */
+        const acc = document.querySelector("h1 .accent"), acs = getComputedStyle(acc);
+        const stops = (acs.backgroundImage.match(/rgba?\([^)]+\)|color\([^)]+\)/g) || []).map(c=>ratio(over(parse(c), bodyBg), bodyBg));
+        return { light: document.body.classList.contains("light"), fails, season: document.body.dataset.season || "off",
+                 stops, clip: acs.backgroundClip || acs.webkitBackgroundClip, wclip: acs.webkitBackgroundClip };
       });
       await close();
       assert.equal(r.light, theme === "light");
+      assert.equal(r.season, season);
       assert.deepEqual(r.fails, []);
+      assert.ok(r.clip === "text" || r.wclip === "text", `accent background-clip is ${r.clip}`);
+      if(season !== "off"){
+        assert.equal(r.stops.length, 3, "three seasonal gradient stops");
+        for(const x of r.stops) assert.ok(x >= 3, `accent stop ${x.toFixed(2)}:1 on --bg`);
+      }
     });
   }
   /* ─── v1.6.0: shareable view state, evidence, archSpec ─────────────── */
@@ -581,5 +618,339 @@ describe("architecture-diagram template (headless)", { skip: SKIP }, ()=>{
     assert.deepEqual(errors, []);
     await close();
   });
-});
 
+  /* ─── v1.8.0: seasonal themes ───────────────────────────────────────── */
+  const SEASON_NAMES = ["christmas", "halloween", "newyear"];
+  const frames = page=>page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+  /* painted (non-transparent) pixels of the season canvas */
+  const painted = page=>page.evaluate(()=>{
+    const c = document.getElementById("seasonCanvas");
+    if(!c.width || !c.height) return 0;
+    const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+    let n = 0;
+    for(let i = 3; i < d.length; i += 4) if(d[i] > 0) n++;
+    return n;
+  });
+  const seasonVariant = (name, from, to)=>{
+    const f = path.join(tmpDir, name);
+    if(!fs.existsSync(f)) fs.writeFileSync(f, sub(fs.readFileSync(FIXTURE, "utf8"), from, to));
+    return f;
+  };
+
+  test("season: seasonForDate() date windows (local date, inclusive)", async ()=>{
+    const { page, close } = await open(FIXTURE);
+    const r = await page.evaluate(()=>[
+      [9,23],[9,24],[9,31],[10,1],[10,2],[10,30],[11,1],[11,26],[11,27],[11,31],[0,1],[0,2],[0,3],[6,15]
+    ].map(([m, d])=>seasonForDate(new Date(2026, m, d, 12))));
+    await close();
+    assert.deepEqual(r, [null,"halloween","halloween","halloween",null,null,"christmas","christmas","newyear","newyear","newyear","newyear",null,null]);
+  });
+
+  test("season: auto follows a mocked clock", async ()=>{
+    const xmas = await open(FIXTURE, { season:null, date:[2026, 11, 24] });
+    const a = await xmas.page.evaluate(()=>({ ds: document.body.dataset.season, title: document.getElementById("btnSeason").title, s: archSeason() }));
+    await xmas.close();
+    assert.equal(a.ds, "christmas");
+    assert.equal(a.title, "Seasonal theme: Auto — Christmas (S)");
+    assert.deepEqual([a.s.setting, a.s.active, a.s.source], ["auto", "christmas", "author"]);
+    const july = await open(FIXTURE, { season:null, date:[2026, 6, 15] });
+    const b = await july.page.evaluate(()=>({ ds: document.body.hasAttribute("data-season"), layer: document.getElementById("seasonLayer").hidden,
+      title: document.getElementById("btnSeason").title, s: archSeason(), deco: !!document.querySelector(".season-deco") }));
+    await july.close();
+    assert.equal(b.ds, false);
+    assert.equal(b.layer, true);
+    assert.equal(b.s.running, false);
+    assert.equal(b.deco, false);
+    assert.equal(b.title, "Seasonal theme: Auto — none today (S)");
+  });
+
+  test("season: precedence — hash, session, stored off, author", async ()=>{
+    const read = page=>page.evaluate(()=>{ const s = archSeason(); return [s.setting, s.active, s.source]; });
+    let o = await open(FIXTURE, { season:"newyear", hash:"#season=halloween", date:[2026, 6, 15] });
+    assert.deepEqual(await read(o.page), ["halloween", "halloween", "hash"]);
+    await o.close();
+    o = await open(FIXTURE, { season:"newyear", hash:"#season=xmas", date:[2026, 6, 15] });
+    assert.deepEqual(await read(o.page), ["newyear", "newyear", "viewer"]);
+    await o.close();
+    o = await open(FIXTURE, { season:"off", date:[2026, 11, 24] });
+    assert.deepEqual(await read(o.page), ["off", null, "viewer"]);
+    await o.close();
+    /* author "off": hidden button and hint, S does nothing, stored choices ignored, a link pin still applies */
+    const authorOff = seasonVariant("author-off.html", 'season: "auto"', 'season: "off"');
+    o = await open(authorOff, { season:"christmas", date:[2026, 11, 24] });
+    const r1 = await o.page.evaluate(()=>({ btn: document.getElementById("btnSeason").hidden, kbd: document.querySelector(".kbd-season").hidden,
+      shown: document.getElementById("btnSeason").getClientRects().length, ds: document.body.hasAttribute("data-season") }));
+    assert.deepEqual(r1, { btn:true, kbd:true, shown:0, ds:false });
+    await o.page.keyboard.press("s");
+    assert.deepEqual(await read(o.page), ["off", null, "author"]);
+    await o.page.evaluate(()=>{ location.hash = "#season=christmas"; });
+    await sleep(150);
+    assert.deepEqual(await read(o.page), ["christmas", "christmas", "hash"]);
+    assert.equal(await o.page.evaluate(()=>document.getElementById("btnSeason").hidden || document.querySelector(".kbd-season").hidden), false);
+    assert.deepEqual(o.errors, []);
+    await o.close();
+    /* an invalid author value warns and behaves as auto */
+    const bad = seasonVariant("author-xmas.html", 'season: "auto"', 'season: "xmas"');
+    o = await open(bad, { season:null, date:[2026, 11, 24] });
+    const w = await o.page.evaluate(()=>window.archValidate());
+    assert.deepEqual(await read(o.page), ["auto", "christmas", "author"]);
+    await o.close();
+    assert.deepEqual(w, ['CONFIG.season "xmas" is not one of auto, off, christmas, halloween, newyear; using "auto"']);
+  });
+
+  test("season: button cycles auto → christmas → halloween → newyear → off → auto, storage and reload", async ()=>{
+    const { page, errors, close } = await open(FIXTURE, { season:null, date:[2026, 6, 15] });
+    const snap = ()=>page.evaluate(()=>{
+      const b = document.getElementById("btnSeason");
+      return { setting: archSeason().setting, session: sessionStorage.getItem("arch-season"), local: localStorage.getItem("arch-season"),
+               label: b.getAttribute("aria-label"), title: b.title, live: document.getElementById("liveRegion").textContent, icon: b.dataset.icon };
+    });
+    assert.equal((await snap()).setting, "auto");
+    const seen = [];
+    for(let i = 0; i < 5; i++){ await page.click("#btnSeason"); seen.push(await snap()); }
+    assert.deepEqual(seen.map(x=>x.setting), ["christmas", "halloween", "newyear", "off", "auto"]);
+    assert.deepEqual(seen.map(x=>[x.session, x.local]), [["christmas", null], ["halloween", null], ["newyear", null], [null, "off"], [null, null]]);
+    const names = { christmas:"Christmas", halloween:"Halloween", newyear:"New Year", off:"Off", auto:"Auto — none today" };
+    for(const x of seen){
+      assert.equal(x.label, "Seasonal theme");
+      assert.equal(x.title, `Seasonal theme: ${names[x.setting]} (S)`);
+      assert.equal(x.live, `Seasonal theme: ${names[x.setting]}`);
+    }
+    assert.deepEqual(seen.map(x=>x.icon), ["christmas", "halloween", "newyear", "off", "auto"]);
+    /* a named season survives a reload (session), and so does off (local) */
+    await page.click("#btnSeason");
+    await page.reload(); await page.waitForFunction(()=>typeof window.archSeason === "function" && archSeason().setting !== undefined && document.querySelector("#wires .wire"));
+    await frames(page);
+    assert.deepEqual(await page.evaluate(()=>[archSeason().setting, document.body.dataset.season]), ["christmas", "christmas"]);
+    await page.evaluate(()=>setSeason("off", { source:"viewer" }));
+    await page.reload(); await page.waitForFunction(()=>document.querySelector("#wires .wire"));
+    await frames(page);
+    assert.deepEqual(await page.evaluate(()=>[archSeason().setting, document.body.hasAttribute("data-season")]), ["off", false]);
+    assert.deepEqual(errors, []);
+    await close();
+  });
+
+  test("season: S key cycles, except with shortcuts off, a modifier held, or focus in an input", async ()=>{
+    const { page, close } = await open(FIXTURE, { season:null, date:[2026, 6, 15] });
+    const setting = ()=>page.evaluate(()=>archSeason().setting);
+    await page.keyboard.press("s");
+    assert.equal(await setting(), "christmas");
+    await page.keyboard.press("S");
+    assert.equal(await setting(), "halloween");
+    await page.evaluate(()=>setShortcuts(false));
+    await page.keyboard.press("s");
+    assert.equal(await setting(), "halloween", "shortcuts off");
+    await page.evaluate(()=>setShortcuts(true));
+    for(const mod of ["Control", "Meta", "Alt"]){
+      await page.keyboard.down(mod); await page.keyboard.press("s"); await page.keyboard.up(mod);
+      assert.equal(await setting(), "halloween", mod + " held");
+    }
+    await page.evaluate(()=>{ const i = document.createElement("input"); i.id = "probe"; document.body.appendChild(i); i.focus(); });
+    await page.keyboard.press("s");
+    assert.equal(await setting(), "halloween", "focus in an input");
+    await close();
+  });
+
+  test("season: #season= pin is kept in the shared hash; a click or a new hash replaces it", async ()=>{
+    const { page, errors, close } = await open(FIXTURE, { season:null, hash:"#flow=flow_a&mode=dev&step=1&season=christmas" });
+    assert.deepEqual(await page.evaluate(()=>[archSeason().setting, archSeason().source]), ["christmas", "hash"]);
+    await page.evaluate(()=>go(1));
+    assert.equal(await page.evaluate(()=>location.hash), "#flow=flow_a&mode=dev&step=2&season=christmas");
+    await page.click("#btnSeason");
+    assert.equal(await page.evaluate(()=>location.hash), "#flow=flow_a&mode=dev&step=2");
+    assert.deepEqual(await page.evaluate(()=>[archSeason().setting, archSeason().source]), ["halloween", "viewer"]);
+    await page.evaluate(()=>{ location.hash = "#flow=flow_a&mode=dev&step=2&season=off"; });
+    await sleep(150);
+    assert.deepEqual(await page.evaluate(()=>[archSeason().setting, archSeason().active, document.body.hasAttribute("data-season")]), ["off", null, false]);
+    /* the MCP viewer re-applies a hash without a season after replaceState */
+    const r = await page.evaluate(()=>{ history.replaceState(null, "", "#flow=flow_b&mode=dev&step=1"); applyHash(); return [seasonPin, archSeason().source, state.flow]; });
+    assert.deepEqual(r, [null, "viewer", "flow_b"]);
+    assert.deepEqual(errors, []);
+    await close();
+  });
+
+  test("season: reduced motion paints one static frame, no loop, no ornament animation", async ()=>{
+    const { page, close } = await open(FIXTURE, { season:"christmas", reduced:true });
+    await frames(page);
+    const r = await page.evaluate(()=>({ s: archSeason(), anim: [...document.querySelectorAll(".season-deco .bulb")].map(b=>getComputedStyle(b).animationName) }));
+    const px = await painted(page);
+    await close();
+    assert.equal(r.s.active, "christmas");
+    assert.equal(r.s.reduced, true);
+    assert.equal(r.s.running, false);
+    assert.ok(px > 0, "static frame has painted pixels");
+    assert.ok(r.anim.length > 0, "garland bulbs exist");
+    assert.ok(r.anim.every(a=>a === "none"), r.anim.join(","));
+  });
+
+  test("season: loop pauses for a hidden tab, fullscreen and motion off", async ()=>{
+    const { page, close } = await open(FIXTURE, { season:"christmas" });
+    const running = ()=>page.evaluate(()=>archSeason().running);
+    assert.equal(await running(), true);
+    await page.evaluate(()=>{ Object.defineProperty(document, "hidden", { configurable:true, get:()=>true }); document.dispatchEvent(new Event("visibilitychange")); });
+    assert.equal(await running(), false, "hidden tab");
+    await page.evaluate(()=>{ delete document.hidden; document.dispatchEvent(new Event("visibilitychange")); });
+    assert.equal(await running(), true, "visible again");
+    await page.evaluate(()=>toggleFullscreen(true));
+    assert.equal(await running(), false, "fullscreen");
+    await page.evaluate(()=>toggleFullscreen(false));
+    assert.equal(await running(), true, "left fullscreen");
+    const s = await page.evaluate(()=>archSeason({ motion:false }));
+    await frames(page);
+    assert.equal(s.running, false);
+    assert.equal(s.motion, false);
+    assert.equal(await running(), false);
+    assert.ok(await painted(page) > 0, "motion off keeps a static frame");
+    await close();
+  });
+
+  test("season: does not change layout, hit targets, drag, spec, classes, wires or the panel", async ()=>{
+    const { page, errors, close } = await open(FIXTURE, { season:"off", noFonts:true });
+    const measure = ()=>page.evaluate(()=>{
+      const box = el=>{ const q = el.getBoundingClientRect(); return [q.left, q.top, q.width, q.height].map(v=>Math.round(v * 10) / 10); };
+      const rects = {};
+      /* nodes: layout boxes, so a hover / active lift mid-transition does not count */
+      document.querySelectorAll(".node").forEach(n=>{ rects["node:" + n.dataset.id] = [n.offsetLeft, n.offsetTop, n.offsetWidth, n.offsetHeight]; });
+      ["header", ".controls", ".flowtabs", "main", "aside"].forEach(s=>{ rects[s] = box(document.querySelector(s)); });
+      const hits = [...document.querySelectorAll(".node:not(.hidden) .label"), document.querySelector(".panel-title")].map(el=>{
+        const q = el.getBoundingClientRect(), h = document.elementFromPoint(q.left + q.width / 2, q.top + q.height / 2);
+        return !!h && (h === el || el.contains(h));
+      });
+      const asideBg = ()=>{ const cs = getComputedStyle(document.querySelector("aside")); return cs.backgroundColor + "|" + cs.backgroundImage; };
+      const bgNormal = asideBg();
+      document.body.classList.add("is-fullscreen");
+      const bgFs = asideBg();
+      document.body.classList.remove("is-fullscreen");
+      return { rects, hits, cls: document.body.className, wires: document.getElementById("wires").children.length,
+               spec: window.archSpec(), validate: window.archValidate(), bgNormal, bgFs };
+    });
+    const drag = async ()=>{
+      const before = await page.evaluate(()=>document.querySelector('[data-id="embed"]').style.left);
+      const b = await (await page.$('.node[data-id="embed"]')).boundingBox();
+      await page.mouse.move(b.x + 20, b.y + 20); await page.mouse.down();
+      await page.mouse.move(b.x + 140, b.y + 70, { steps:6 }); await page.mouse.up();
+      const after = await page.evaluate(()=>document.querySelector('[data-id="embed"]').style.left);
+      await page.evaluate(()=>resetLayout());
+      await page.mouse.move(2, 2);          /* leave the node: no hover lift in the next measure */
+      await sleep(450);
+      return before !== after;
+    };
+    const base = await measure();
+    assert.ok(base.hits.every(Boolean), "off: hit targets");
+    assert.ok(await drag(), "off: drag moves the node");
+    for(const s of SEASON_NAMES){
+      await page.evaluate(v=>setSeason(v, { source:"viewer" }), s);
+      await sleep(120);
+      const m = await measure();
+      assert.equal(await page.evaluate(()=>document.body.dataset.season), s);
+      assert.deepEqual(m.rects, base.rects, `${s}: layout`);
+      assert.deepEqual(m.hits, base.hits, `${s}: elementFromPoint`);
+      assert.deepEqual(m.spec, base.spec, `${s}: archSpec`);
+      assert.equal(m.cls, base.cls, `${s}: body className`);
+      assert.equal(m.wires, base.wires, `${s}: #wires children`);
+      assert.deepEqual(m.validate, [], `${s}: archValidate`);
+      assert.equal(m.bgNormal, base.bgNormal, `${s}: aside background`);
+      assert.equal(m.bgFs, base.bgFs, `${s}: fullscreen aside background`);
+      assert.ok(await drag(), `${s}: drag moves the node`);
+    }
+    assert.deepEqual(errors.filter(e=>e.startsWith("pageerror")), []);   /* blocked font requests log console errors */
+    await close();
+  });
+
+  test("season: theme flip re-reads the season colors", async ()=>{
+    const { page, close } = await open(FIXTURE, { season:"christmas" });
+    const dark = await page.evaluate(()=>archSeason().colors);
+    await page.evaluate(()=>toggleTheme());
+    const light = await page.evaluate(()=>archSeason().colors);
+    await close();
+    assert.equal(dark.length, 4);
+    assert.notDeepEqual(dark, light);
+  });
+
+  for(const s of SEASON_NAMES) test(`season: ${s} static frame paints only outside the keep-out zones (1440x900)`, async ()=>{
+    const { page, close } = await open(FIXTURE, { season:s, reduced:true });
+    await frames(page);
+    const r = await page.evaluate(()=>{
+      const c = document.getElementById("seasonCanvas"), k = c.width / c.clientWidth;
+      const keep = [];
+      document.querySelectorAll("header .eyebrow, header h1, header .sub, .scenario-note").forEach(el=>{
+        const rg = document.createRange(); rg.selectNodeContents(el); keep.push(...rg.getClientRects());
+      });
+      document.querySelectorAll(".legend .item, .modepick, .ctl-actions, .flowtab, aside, .season-deco").forEach(el=>keep.push(el.getBoundingClientRect()));
+      const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+      let n = 0; const bad = [];
+      for(let y = 0; y < c.height; y++) for(let x = 0; x < c.width; x++){
+        if(!d[(y * c.width + x) * 4 + 3]) continue;
+        n++;
+        const px = (x + .5) / k, py = (y + .5) / k;
+        if(bad.length < 5 && keep.some(q=>q.width && q.height && px >= q.left && px <= q.right && py >= q.top && py <= q.bottom)) bad.push([px, py]);
+      }
+      return { n, bad };
+    });
+    await close();
+    assert.ok(r.n >= 200, `only ${r.n} painted pixels`);
+    assert.deepEqual(r.bad, []);
+  });
+
+  test("season: header ornament never touches header text (390, 768, 1440)", async ()=>{
+    for(const w of [390, 768, 1440]){
+      const { page, close } = await open(FIXTURE, { w, h: w < 500 ? 844 : 900, touch: w < 500, season:"christmas" });
+      for(const s of SEASON_NAMES){
+        await page.evaluate(v=>setSeason(v, { source:"viewer" }), s);
+        await frames(page);
+        const r = await page.evaluate(()=>{
+          const lines = [];
+          document.querySelectorAll("header h1, header .sub, header .eyebrow").forEach(el=>{ const rg = document.createRange(); rg.selectNodeContents(el); lines.push(...[...rg.getClientRects()].filter(q=>q.width && q.height)); });
+          const deco = document.querySelector("header > .season-deco");
+          const pieces = deco ? [...deco.children] : [];
+          const hits = pieces.filter(el=>getComputedStyle(el).display !== "none").filter(el=>{
+            const q = el.getBoundingClientRect();
+            return lines.some(l=>q.left < l.right && l.left < q.right && q.top < l.bottom && l.top < q.bottom);
+          }).map(el=>el.getAttribute("class"));
+          return { deco: !!deco, pieces: pieces.length, hits };
+        });
+        assert.ok(r.deco && r.pieces > 0, `${s} @${w}: no ornament`);
+        assert.deepEqual(r.hits, [], `${s} @${w}`);
+      }
+      await close();
+    }
+  });
+
+  test("season: focus stays on the button through a full cycle (author off + link pin)", async ()=>{
+    const authorOff = seasonVariant("author-off.html", 'season: "auto"', 'season: "off"');
+    const { page, close } = await open(authorOff, { season:null, hash:"#season=christmas" });
+    await page.focus("#btnSeason");
+    const seen = [];
+    for(let i = 0; i < 5; i++){
+      await page.keyboard.press("Enter");
+      seen.push(await page.evaluate(()=>[document.activeElement.id, document.getElementById("btnSeason").hidden, archSeason().setting]));
+    }
+    await close();
+    assert.deepEqual(seen, [["btnSeason", false, "halloween"], ["btnSeason", false, "newyear"], ["btnSeason", false, "off"], ["btnSeason", false, "auto"], ["btnSeason", false, "christmas"]]);
+  });
+
+  test("season: phone at 390 — button visible, no sideways scroll", async ()=>{
+    const { page, close } = await open(FIXTURE, { w:390, h:844, touch:true, season:"halloween" });
+    const r = await page.evaluate(()=>{
+      const b = document.getElementById("btnSeason").getBoundingClientRect();
+      return { ds: document.body.dataset.season, visible: b.width > 0 && b.left >= 0 && b.right <= innerWidth, sw: document.documentElement.scrollWidth, vw: innerWidth };
+    });
+    await close();
+    assert.equal(r.ds, "halloween");
+    assert.ok(r.visible, "season button off screen");
+    assert.ok(r.sw <= r.vw + 1, `page is ${r.sw}px wide at ${r.vw}px`);
+  });
+
+  test("season: print and forced colors hide the layer and the ornament", async ()=>{
+    const { page, close } = await open(FIXTURE, { season:"newyear" });
+    const disp = ()=>page.evaluate(()=>[getComputedStyle(document.getElementById("seasonLayer")).display, getComputedStyle(document.querySelector(".season-deco")).display]);
+    assert.deepEqual(await disp(), ["block", "block"]);
+    await page.emulateMediaType("print");
+    assert.deepEqual(await disp(), ["none", "none"], "print");
+    await page.emulateMediaType("screen");
+    const cdp = await page.createCDPSession();   /* puppeteer's helper does not accept forced-colors */
+    await cdp.send("Emulation.setEmulatedMedia", { features:[{ name:"forced-colors", value:"active" }] });
+    assert.deepEqual(await disp(), ["none", "none"], "forced colors");
+    await close();
+  });
+});

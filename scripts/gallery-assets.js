@@ -1,15 +1,16 @@
 #!/usr/bin/env node
 /* Regenerates the GitHub Pages assets from docs/gallery/*.html:
      docs/gallery/<name>.png   card thumbnail for docs/index.html
-     docs/demo.gif             README demo: a scripted click-through of one diagram
-   Needs puppeteer-core + Chrome (as tests/README.md) and ffmpeg for the GIF.
-     NODE_PATH=/tmp/pptr/node_modules node scripts/gallery-assets.js [--demo=name] [--no-gif]
+     docs/demo.gif             README demo: one flow of one diagram, played step by step
+                               (recorded with skills/architecture-diagram/references/record.js)
+   Needs puppeteer-core + Chrome (as tests/README.md). ffmpeg is optional: record.js
+   uses it for the GIF when it is on PATH (or FFMPEG_PATH), else its built-in encoder.
+     NODE_PATH=/tmp/pptr/node_modules node scripts/gallery-assets.js [--demo=name] [--demo-flow=key] [--no-gif]
+   Seasonal themes are pinned off (#season=off), so the assets don't depend on the date.
    Not run by CI: the outputs are committed. */
 "use strict";
 const fs = require("fs");
-const os = require("os");
 const path = require("path");
-const { execFileSync } = require("child_process");
 const { pathToFileURL } = require("url");
 
 const ROOT = path.resolve(__dirname, "..");
@@ -29,7 +30,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     const page = await ctx.newPage();
     await page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: "dark" }, { name: "prefers-reduced-motion", value: "no-preference" }]);
     await page.setViewport({ width: w, height: h, deviceScaleFactor: 1 });
-    await page.goto(pathToFileURL(file).href);
+    await page.goto(pathToFileURL(file).href + "#season=off");
     await page.waitForFunction(() => typeof archValidate === "function" && document.querySelector("#wires .wire"), { timeout: 8000 });
     await page.evaluate(() => document.fonts && document.fonts.ready);
     await page.evaluate(() => toggleFullscreen(true));   /* the presentation view: modes, tabs, canvas and panel, no page header */
@@ -48,35 +49,16 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     await close();
     console.log("thumbnail", path.relative(ROOT, out));
   }
+  await browser.close();
 
-  if(args.includes("--no-gif")){ await browser.close(); return; }
-  /* demo: frames at ~12 fps while a script clicks through the diagram, then ffmpeg (palette) → GIF */
-  const frames = fs.mkdtempSync(path.join(os.tmpdir(), "arch-demo-"));
-  const { page, close } = await open(path.join(GAL, DEMO + ".html"), 1280, 800);
-  let n = 0, recording = true;
-  const shoot = async () => {
-    while(recording){
-      const t = Date.now();
-      await page.screenshot({ path: path.join(frames, String(n++).padStart(4, "0") + ".png") });
-      await sleep(Math.max(0, 83 - (Date.now() - t)));
-    }
-  };
-  const rec = shoot();
-  const step = async (fn, wait) => { await page.evaluate(fn); await sleep(wait); };
-  await sleep(900);
-  for(let i = 0; i < 3; i++) await step(() => { go(1); }, 1500);           /* walk the first flow */
-  await step(() => { const t = document.querySelectorAll(".flowtab"); if(t[1]) t[1].click(); }, 1200);   /* another flow */
-  for(let i = 0; i < 2; i++) await step(() => { go(1); }, 1400);
-  await step(() => { if(MODES.length > 1) pickMode(MODES[1]); }, 1800);    /* mode toggle swaps labels in place */
-  await step(() => { go(1); }, 1500);
-  recording = false; await rec; await close(); await browser.close();
-
+  if(args.includes("--no-gif")) return;
+  /* demo: one flow (--demo-flow, default the first tab) in the fullscreen view */
+  const { record } = require("../skills/architecture-diagram/references/record.js");
   const gif = path.join(ROOT, "docs/demo.gif");
-  const pal = path.join(frames, "palette.png");
-  const input = ["-framerate", "12", "-i", path.join(frames, "%04d.png")];
-  const scale = "scale=960:-1:flags=lanczos";
-  execFileSync("ffmpeg", ["-y", "-loglevel", "error", ...input, "-vf", `${scale},palettegen=stats_mode=diff:max_colors=128`, pal]);
-  execFileSync("ffmpeg", ["-y", "-loglevel", "error", ...input, "-i", pal, "-lavfi", `${scale}[x];[x][1:v]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle`, "-loop", "0", gif]);
-  fs.rmSync(frames, { recursive: true, force: true });
-  console.log("demo", path.relative(ROOT, gif), (fs.statSync(gif).size / 1048576).toFixed(2) + " MB", n + " frames");
-})().catch(e => { console.error(e); process.exit(1); });
+  const r = await record({
+    html: path.join(GAL, DEMO + ".html"), flow: opt("demo-flow") || undefined,
+    theme: "dark", season: "off", view: "fullscreen", width: 960, fps: 12, stepMs: 1500,
+    out: [gif], encoder: "auto"
+  });
+  if(r.warnings.length) console.log(`! ${DEMO}.html has ${r.warnings.length} integrity warning(s)`);
+})().catch(e => { console.error(e && e.message ? e.message : e); process.exit(e && e.exitCode ? e.exitCode : 1); });

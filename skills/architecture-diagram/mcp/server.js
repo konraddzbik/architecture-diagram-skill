@@ -30,7 +30,7 @@ const path = require("path");
 const { fileURLToPath } = require("url");
 const SPEC = require("../references/spec.js");
 
-const VERSION = "1.7.0";
+const VERSION = "1.8.0";
 const VIEW_URI = "ui://architecture-diagram/viewer.html";
 const MIME = "text/html;profile=mcp-app";
 const UI_EXT = "io.modelcontextprotocol/ui";
