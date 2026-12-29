@@ -323,8 +323,14 @@ describe("MCP Apps view (viewer.html) in a mock host", { skip: SKIP }, ()=>{
     const h = await hostWith(browser, viewer, call("show_architecture_diagram", { path: "architecture.html" }));
     const fr = await h.frame();
     const sizes = async () => (await h.log()).filter(m => m.method === "ui/notifications/size-changed").map(m => m.params.height);
-    await new Promise(r => setTimeout(r, 300));
-    const natural = (await sizes()).pop();
+    /* wait until the reported height settles (fonts / late reflow on slow CI runners) before taking the baseline */
+    let natural, stable = 0;
+    for(let i = 0; i < 50 && stable < 3; i++){
+      await new Promise(r => setTimeout(r, 200));
+      const last = (await sizes()).pop();
+      stable = (last !== undefined && last === natural) ? stable + 1 : 0;
+      natural = last;
+    }
     await h.page.evaluate(() => { document.getElementById("f").style.height = "2400px"; });   /* e.g. host went fullscreen and back */
     await new Promise(r => setTimeout(r, 300));
     await h.page.evaluate(h0 => { document.getElementById("f").style.height = h0 + "px"; }, natural);
