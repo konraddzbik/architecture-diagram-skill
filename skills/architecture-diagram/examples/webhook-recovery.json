@@ -1,0 +1,129 @@
+{
+  "system": "Webhook delivery · One payment, two retry loops",
+  "audience": "On-call engineers tracing payment event evt_42 from delivery to ledger entry",
+  "language": "en",
+  "modes": ["delivery", "recovery"],
+  "mode_descriptions": {
+    "delivery": "The sender waits for an HTTP acknowledgement. A retry can arrive after the first request committed.",
+    "recovery": "The sender has stopped. The worker retries independently and an operator can replay a parked job."
+  },
+  "nodes": [
+    {
+      "id": "provider", "role": "ext", "position": "left: 2%; top: 12%",
+      "label": {"default": "Payment provider"},
+      "tech": {"default": "Signed delivery"},
+      "port": {"default": "evt_42"}
+    },
+    {
+      "id": "receiver", "role": "orch", "position": "left: 28%; top: 12%",
+      "label": {"default": "Receiver"},
+      "tech": {"default": "Verify signature"},
+      "port": {"default": "POST /payments"}
+    },
+    {
+      "id": "inbox", "role": "vector", "position": "left: 54%; top: 12%",
+      "label": {"default": "Durable inbox"},
+      "tech": {"default": "Postgres jobs"},
+      "port": {"default": "UNIQUE(event_id)"}
+    },
+    {
+      "id": "worker", "role": "compute", "position": "left: 54%; top: 68%",
+      "label": {"default": "Posting worker"},
+      "tech": {"default": "Lease + backoff"},
+      "port": {"default": "3 attempts"}
+    },
+    {
+      "id": "ledger", "role": "vector", "position": "left: 78%; top: 68%",
+      "label": {"default": "Ledger"},
+      "tech": {"default": "Idempotent write"},
+      "port": {"default": "UNIQUE(event_id)"}
+    },
+    {
+      "id": "dead", "role": "seed", "position": "left: 28%; top: 68%",
+      "label": {"default": "Dead letters"},
+      "tech": {"default": "Parked jobs"},
+      "port": {"default": "status = parked"},
+      "modes": ["recovery"]
+    },
+    {
+      "id": "ops", "role": "user", "position": "left: 2%; top: 68%",
+      "label": {"default": "On call"},
+      "tech": {"default": "Audited replay"},
+      "port": {"default": "job evt_42"},
+      "modes": ["recovery"]
+    }
+  ],
+  "flows": [
+    {
+      "key": "accept", "name": "Accept", "only_mode": "delivery",
+      "purpose": "Acknowledge durable acceptance even if posting takes longer.",
+      "step_count": 4,
+      "step_outline": [
+        "provider → receiver: Send signed evt_42",
+        "receiver → inbox: Insert evt_42 as pending and commit",
+        "inbox → receiver: Commit confirmed",
+        "receiver → provider: 202 Accepted"
+      ]
+    },
+    {
+      "key": "lost_ack", "name": "Lost response", "only_mode": "delivery",
+      "purpose": "Branch after commit if the first 202 never reaches the provider.",
+      "step_count": 4,
+      "step_outline": [
+        "provider → receiver: Retry evt_42 with a fresh signature",
+        "receiver → inbox: Insert on conflict do nothing",
+        "inbox → receiver: Existing job, status unchanged",
+        "receiver → provider: 202 Accepted, stop sending"
+      ]
+    },
+    {
+      "key": "post", "name": "First try", "only_mode": "delivery",
+      "purpose": "If the ledger is available, finish the pending job on the first attempt.",
+      "step_count": 4,
+      "step_outline": [
+        "inbox → worker: Lease evt_42 for attempt 1",
+        "worker → ledger: Insert the posting under evt_42",
+        "ledger → worker: Confirm the new entry",
+        "worker → inbox: Mark the job complete"
+      ]
+    },
+    {
+      "key": "timeout", "name": "Write timeout", "only_mode": "recovery",
+      "purpose": "A timeout leaves the worker unsure whether the ledger committed.",
+      "step_count": 4,
+      "step_outline": [
+        "inbox → worker: Lease evt_42 for attempt 1",
+        "worker → ledger: Post under key evt_42",
+        "ledger → worker: No confirmation before deadline",
+        "worker → inbox: Reschedule the same job with backoff"
+      ]
+    },
+    {
+      "key": "exhaust", "name": "Park", "only_mode": "recovery",
+      "purpose": "After another failed retry, the final attempt exhausts the budget.",
+      "step_count": 3,
+      "step_outline": [
+        "inbox → worker: Lease evt_42 for attempt 3",
+        "worker → ledger: Retry with evt_42, still unavailable",
+        "worker → dead: Mark the inbox job parked with the last error"
+      ]
+    },
+    {
+      "key": "replay", "name": "Replay", "only_mode": "recovery",
+      "purpose": "After recovery, reuse the original key even if the first write succeeded.",
+      "step_count": 5,
+      "step_outline": [
+        "ops → dead: Authorize a new attempt for evt_42",
+        "dead → worker: Lease the parked job once",
+        "worker → ledger: Insert under evt_42 if absent",
+        "ledger → worker: Return the existing posting or the new one",
+        "worker → inbox: Mark evt_42 complete and release the lease"
+      ]
+    }
+  ],
+  "lessons": [
+    "A 202 means the event is durable. To check whether money moved, look up the posting by event ID.",
+    "The inbox and dead letters are views of one job table. Parking changes a status. Never copy the job into a second queue without an atomic handoff.",
+    "Keep the same event ID across delivery, worker retries and replay. An inbox constraint alone cannot protect a ledger write whose acknowledgement was lost."
+  ]
+}
