@@ -77,6 +77,17 @@
       ]
     },
     {
+      "key": "post", "name": "First try", "only_mode": "delivery",
+      "purpose": "If the ledger is available, finish the pending job on the first attempt.",
+      "step_count": 4,
+      "step_outline": [
+        "inbox → worker: Lease evt_42 for attempt 1",
+        "worker → ledger: Insert the posting under evt_42",
+        "ledger → worker: Confirm the new entry",
+        "worker → inbox: Mark the job complete"
+      ]
+    },
+    {
       "key": "timeout", "name": "Write timeout", "only_mode": "recovery",
       "purpose": "A timeout leaves the worker unsure whether the ledger committed.",
       "step_count": 4,
